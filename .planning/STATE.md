@@ -1,7 +1,7 @@
 # State
 
 ## Position
-Phase 0 complete. Next: Phase 1 (scene bundle converter).
+Phase 1 executed (bundle converter, loader, tests pass). Awaiting manual preview check of a bundle. Next: Phase 2 (`lbm_core` in Rust).
 
 ## Decisions
 - Phase 0 verified by user: preview works on a real scene.
