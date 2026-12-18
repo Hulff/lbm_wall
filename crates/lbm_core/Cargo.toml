@@ -1,0 +1,9 @@
+[package]
+name = "lbm_core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless core for lbm_wall: time, weather, blend, cycle stepping"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

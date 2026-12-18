@@ -1,7 +1,7 @@
 # State
 
 ## Position
-Phase 1 executed (bundle converter, loader, tests pass). Awaiting manual preview check of a bundle. Next: Phase 2 (`lbm_core` in Rust).
+Phase 2 executed (`lbm_core`: 37 tests incl. Python golden match, `simday` example). Next: Phase 3 (weather and theme export).
 
 ## Decisions
 - Phase 0 verified by user: preview works on a real scene.
