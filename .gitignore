@@ -2,3 +2,4 @@ bundles/
 __pycache__/
 target/
 crates/lbm_core/tests/golden.json
+lbm_js/
