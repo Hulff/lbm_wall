@@ -4,6 +4,7 @@
 pub mod bundle;
 pub mod crossfade;
 pub mod cycle;
+pub mod framing;
 pub mod grade;
 pub mod schedule;
 pub mod sim;
@@ -12,6 +13,7 @@ pub mod weather;
 
 pub use bundle::{Cycle, Palette, Scene};
 pub use crossfade::WeatherState;
+pub use framing::{compute_framing, FillMode, FilterMode, FramingRect, ScaleMode};
 pub use grade::{Grade, GradeSet};
 pub use time::{palette_pair, PalettePair, DAY};
 pub use weather::{from_wmo, Weather, WeatherSource};

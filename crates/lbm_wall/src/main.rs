@@ -9,7 +9,7 @@ mod workers;
 
 use app::App;
 use control::{default_socket_path, send_command};
-use lbm_core::{Scene, Weather};
+use lbm_core::{FillMode, FilterMode, ScaleMode, Scene, Weather};
 use lbm_services::config::Config;
 use lbm_services::service;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--stats] [--fps N] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--fps N] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
 ";
 
@@ -38,6 +38,40 @@ fn parse_weather(s: &str) -> Result<Weather, String> {
         "rain" => Ok(Weather::Rain),
         _ => Err(format!("unknown weather: {s}")),
     }
+}
+
+fn parse_scale_mode(s: &str) -> Result<ScaleMode, String> {
+    match s {
+        "cover" => Ok(ScaleMode::Cover),
+        "fit" => Ok(ScaleMode::Fit),
+        "integer" => Ok(ScaleMode::Integer),
+        _ => Err(format!("unknown scale-mode: {s}")),
+    }
+}
+
+fn parse_filter(s: &str) -> Result<FilterMode, String> {
+    match s {
+        "nearest" => Ok(FilterMode::Nearest),
+        "sharp-bilinear" => Ok(FilterMode::SharpBilinear),
+        "smooth" => Ok(FilterMode::Smooth),
+        _ => Err(format!("unknown filter: {s}")),
+    }
+}
+
+fn parse_fill(s: &str) -> Result<FillMode, String> {
+    match s {
+        "blur" => Ok(FillMode::Blur),
+        "black" => Ok(FillMode::Black),
+        _ => Err(format!("unknown fill: {s}")),
+    }
+}
+
+fn parse_offset(s: &str) -> Result<f32, String> {
+    let v: f32 = s.parse().map_err(|_| format!("invalid offset: {s}"))?;
+    if !v.is_finite() {
+        return Err("offset must be finite".into());
+    }
+    Ok(v.clamp(0.0, 1.0))
 }
 
 fn run_ctl(mut args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -75,8 +109,13 @@ fn run() -> Result<(), String> {
     let mut socket_path = default_socket_path();
     let mut time_override = None;
     let mut weather_override = None;
-    let mut smooth = true;
-    let mut contain = false;
+    let mut smooth_opt: Option<bool> = None;
+    let mut contain_opt: Option<bool> = None;
+    let mut scale_mode_opt: Option<ScaleMode> = None;
+    let mut offset_x_opt: Option<f32> = None;
+    let mut offset_y_opt: Option<f32> = None;
+    let mut filter_opt: Option<FilterMode> = None;
+    let mut fill_opt: Option<FillMode> = None;
     let mut scene_arg: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
@@ -95,8 +134,29 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "invalid --fps number")?;
                 max_fps = Some(v.max(1));
             }
-            "--nearest" => smooth = false,
-            "--contain" => contain = true,
+            "--scale-mode" => {
+                scale_mode_opt = Some(parse_scale_mode(&args.next().ok_or("--scale-mode requires a value")?)?);
+            }
+            "--offset-x" => {
+                offset_x_opt = Some(parse_offset(&args.next().ok_or("--offset-x requires a float")?)?);
+            }
+            "--offset-y" => {
+                offset_y_opt = Some(parse_offset(&args.next().ok_or("--offset-y requires a float")?)?);
+            }
+            "--filter" => {
+                filter_opt = Some(parse_filter(&args.next().ok_or("--filter requires a value")?)?);
+            }
+            "--fill" => {
+                fill_opt = Some(parse_fill(&args.next().ok_or("--fill requires a value")?)?);
+            }
+            "--nearest" => {
+                smooth_opt = Some(false);
+                filter_opt = Some(FilterMode::Nearest);
+            }
+            "--contain" => {
+                contain_opt = Some(true);
+                scale_mode_opt = Some(ScaleMode::Fit);
+            }
             "--config" => {
                 config_path = PathBuf::from(args.next().ok_or("--config requires a path")?);
             }
@@ -122,6 +182,13 @@ fn run() -> Result<(), String> {
     }
 
     let cfg = Config::load(&config_path)?;
+    let _scale_mode = scale_mode_opt.unwrap_or(cfg.render.scale_mode);
+    let _offset_x = offset_x_opt.unwrap_or(cfg.render.offset_x);
+    let _offset_y = offset_y_opt.unwrap_or(cfg.render.offset_y);
+    let filter = filter_opt.unwrap_or(cfg.render.filter);
+    let _fill = fill_opt.unwrap_or(cfg.render.fill);
+    let smooth = smooth_opt.unwrap_or(filter != FilterMode::Nearest);
+    let contain = contain_opt.unwrap_or(_scale_mode != ScaleMode::Cover);
     let scene_path = scene_arg
         .or_else(|| cfg.scene.as_deref().map(lbm_services::config::expand))
         .ok_or("no scene bundle given (pass BUNDLE_DIR or set scene in config.toml)")?;

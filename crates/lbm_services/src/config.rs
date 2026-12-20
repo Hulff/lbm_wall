@@ -1,5 +1,6 @@
 //! Config from `~/.config/lbm_wall/config.toml`. A missing file gives defaults.
 
+use lbm_core::framing::{FillMode, FilterMode, ScaleMode};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -42,11 +43,24 @@ impl Default for ExportCfg {
 pub struct RenderCfg {
     pub smooth_cycle: bool,
     pub fps: u32,
+    pub scale_mode: ScaleMode,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub filter: FilterMode,
+    pub fill: FillMode,
 }
 
 impl Default for RenderCfg {
     fn default() -> Self {
-        RenderCfg { smooth_cycle: true, fps: 30 }
+        RenderCfg {
+            smooth_cycle: true,
+            fps: 30,
+            scale_mode: ScaleMode::Cover,
+            offset_x: 0.5,
+            offset_y: 0.5,
+            filter: FilterMode::Nearest,
+            fill: FillMode::Blur,
+        }
     }
 }
 
@@ -67,6 +81,8 @@ impl Config {
         }
         c.weather.poll_minutes = c.weather.poll_minutes.clamp(15, 30);
         c.render.fps = c.render.fps.max(1);
+        c.render.offset_x = if c.render.offset_x.is_finite() { c.render.offset_x.clamp(0.0, 1.0) } else { 0.5 };
+        c.render.offset_y = if c.render.offset_y.is_finite() { c.render.offset_y.clamp(0.0, 1.0) } else { 0.5 };
         if !(c.export.threshold.is_finite() && c.export.threshold >= 0.0) {
             c.export.threshold = ExportCfg::default().threshold;
         }
@@ -122,9 +138,17 @@ mod tests {
     }
     #[test]
     fn render_config() {
-        let c = Config::parse("[render]\nsmooth_cycle = false\nfps = 0\n").unwrap();
+        let c = Config::parse(
+            "[render]\nsmooth_cycle = false\nfps = 0\nscale_mode = \"fit\"\noffset_x = -2.0\noffset_y = 5.0\nfilter = \"sharp-bilinear\"\nfill = \"black\"\n",
+        )
+        .unwrap();
         assert!(!c.render.smooth_cycle);
         assert_eq!(c.render.fps, 1);
+        assert_eq!(c.render.scale_mode, ScaleMode::Fit);
+        assert_eq!(c.render.offset_x, 0.0);
+        assert_eq!(c.render.offset_y, 1.0);
+        assert_eq!(c.render.filter, FilterMode::SharpBilinear);
+        assert_eq!(c.render.fill, FillMode::Black);
     }
     #[test]
     fn poll_minutes_clamped() {
