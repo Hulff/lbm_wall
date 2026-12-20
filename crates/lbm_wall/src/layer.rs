@@ -1,0 +1,426 @@
+//! Wayland wlr-layer-shell background wallpaper backend (Hyprland).
+
+use crate::app::App;
+use crate::control::ControlServer;
+use crate::render::{pick_surface_format, Renderer};
+use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
+use calloop::timer::{TimeoutAction, Timer};
+use calloop::{EventLoop, LoopHandle};
+use calloop_wayland_source::WaylandSource;
+use raw_window_handle::{
+    RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
+};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, Region},
+    delegate_compositor, delegate_layer, delegate_output, delegate_registry,
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    shell::{
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+        WaylandSurface,
+    },
+};
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_surface},
+    Connection, Proxy, QueueHandle,
+};
+
+struct LayerApp {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    layer: LayerSurface,
+    surface: Option<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    app: App,
+    control: ControlServer,
+    weather: Option<WeatherWorker>,
+    export: Option<ExportWorker>,
+    last_export_check: Instant,
+    loop_handle: LoopHandle<'static, LayerApp>,
+    timer_token: Option<calloop::RegistrationToken>,
+    configured: bool,
+    frame_ready: bool,
+    draw_due: bool,
+    logical_w: u32,
+    logical_h: u32,
+    scale_factor: i32,
+    exit: bool,
+}
+
+impl LayerApp {
+    fn reconfigure(&mut self) {
+        let pw = self.logical_w.saturating_mul(self.scale_factor.max(1) as u32);
+        let ph = self.logical_h.saturating_mul(self.scale_factor.max(1) as u32);
+        self.config.width = pw;
+        self.config.height = ph;
+        if pw > 0 && ph > 0 {
+            if let Some(surf) = &self.surface {
+                surf.configure(self.renderer.device(), &self.config);
+            }
+        }
+    }
+
+    fn schedule_next(&mut self) {
+        if let Some(tok) = self.timer_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        let Some(wait) = self.app.next_wait() else { return };
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(wait), |_, _, state| {
+                state.timer_token = None;
+                state.draw_due = true;
+                TimeoutAction::Drop
+            })
+            .ok();
+        self.timer_token = token;
+    }
+
+    fn maybe_draw(&mut self, qh: &QueueHandle<Self>) {
+        if !self.configured || !self.frame_ready || !self.draw_due || self.app.paused {
+            return;
+        }
+        if self.config.width == 0 || self.config.height == 0 {
+            return;
+        }
+
+        let now = Instant::now();
+        let latest_w = self.weather.as_ref().map(|w| w.latest());
+        self.app.tick(now, latest_w);
+
+        let (pal, grade) = self.app.current_palette_and_grade();
+        self.renderer.upload_palette(&pal);
+
+        // Request the Wayland frame callback before presenting so the compositor
+        // gates future draws when the wallpaper is covered by a fullscreen window.
+        let wl_surface = self.layer.wl_surface();
+        wl_surface.frame(qh, wl_surface.clone());
+        self.frame_ready = false;
+        self.draw_due = false;
+
+        let mut need_reconfig = false;
+        if let Some(surf) = &self.surface {
+            match surf.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(tex) => {
+                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    self.renderer.render_to_view(
+                        &view,
+                        self.config.width,
+                        self.config.height,
+                        &grade,
+                        self.app.smooth_upscale,
+                        self.app.contain,
+                    );
+                    self.renderer.queue().present(tex);
+                    self.app.frames += 1;
+                }
+                wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
+                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    self.renderer.render_to_view(
+                        &view,
+                        self.config.width,
+                        self.config.height,
+                        &grade,
+                        self.app.smooth_upscale,
+                        self.app.contain,
+                    );
+                    self.renderer.queue().present(tex);
+                    self.app.frames += 1;
+                    need_reconfig = true;
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    need_reconfig = true;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    eprintln!("wgpu surface validation error");
+                }
+            }
+        }
+        if need_reconfig {
+            self.reconfigure();
+        }
+
+        if let Some(ew) = &self.export {
+            if now.duration_since(self.last_export_check) >= Duration::from_secs(60) {
+                self.last_export_check = now;
+                ew.submit(ExportRequest::from_scene(
+                    &self.app.scene,
+                    self.app.secs_of_day(),
+                    self.app.weather_state.target(),
+                    grade,
+                ));
+            }
+        }
+
+        self.schedule_next();
+    }
+
+    fn drain_control(&mut self) {
+        while let Some(msg) = self.control.try_recv() {
+            let (reply, quit, scene_changed, need_redraw) = self.app.handle_command(msg.cmd);
+            if scene_changed {
+                self.renderer.set_scene(&self.app.scene);
+            }
+            let _ = msg.reply.send(reply);
+            if quit {
+                self.exit = true;
+                return;
+            }
+            if need_redraw {
+                self.draw_due = true;
+            }
+            if self.app.paused {
+                if let Some(tok) = self.timer_token.take() {
+                    self.loop_handle.remove(tok);
+                }
+            } else if need_redraw {
+                self.schedule_next();
+            }
+        }
+    }
+}
+
+impl CompositorHandler for LayerApp {
+    fn scale_factor_changed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        new_factor: i32,
+    ) {
+        self.scale_factor = new_factor.max(1);
+        self.layer.wl_surface().set_buffer_scale(self.scale_factor);
+        self.reconfigure();
+        self.draw_due = true;
+    }
+
+    fn transform_changed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _new_transform: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _time: u32,
+    ) {
+        self.frame_ready = true;
+        self.app.visible = true;
+        self.maybe_draw(qh);
+    }
+
+    fn surface_enter(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _output: &wl_output::WlOutput,
+    ) {
+        self.app.visible = true;
+    }
+
+    fn surface_leave(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _surface: &wl_surface::WlSurface,
+        _output: &wl_output::WlOutput,
+    ) {
+        self.app.visible = false;
+    }
+}
+
+impl OutputHandler for LayerApp {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _c: &Connection, _qh: &QueueHandle<Self>, _o: wl_output::WlOutput) {}
+    fn update_output(&mut self, _c: &Connection, _qh: &QueueHandle<Self>, _o: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _c: &Connection, _qh: &QueueHandle<Self>, _o: wl_output::WlOutput) {
+        eprintln!("output destroyed");
+    }
+}
+
+impl LayerShellHandler for LayerApp {
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _serial: u32,
+    ) {
+        let (w, h) = configure.new_size;
+        if w > 0 {
+            self.logical_w = w;
+        }
+        if h > 0 {
+            self.logical_h = h;
+        }
+        self.configured = true;
+        self.frame_ready = true;
+        self.draw_due = true;
+        self.reconfigure();
+        self.maybe_draw(qh);
+    }
+}
+
+impl ProvidesRegistryState for LayerApp {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_compositor!(LayerApp);
+delegate_output!(LayerApp);
+delegate_layer!(LayerApp);
+delegate_registry!(LayerApp);
+
+pub fn run(
+    app: App,
+    socket_path: PathBuf,
+    weather: Option<WeatherWorker>,
+    export: Option<ExportWorker>,
+) -> Result<(), String> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect: {e}"))?;
+    let (globals, event_queue) =
+        registry_queue_init(&conn).map_err(|e| format!("wayland registry: {e}"))?;
+    let qh = event_queue.handle();
+
+    let compositor =
+        CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
+    let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("wlr_layer_shell: {e}"))?;
+
+    let wl_surface = compositor.create_surface(&qh);
+    let layer =
+        layer_shell.create_layer_surface(&qh, wl_surface, Layer::Background, Some("lbm_wall"), None);
+    layer.set_anchor(Anchor::all());
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    // Empty input region so clicks pass through to whatever sits behind/above.
+    let region = Region::new(&compositor).map_err(|e| format!("wl_region: {e}"))?;
+    layer.wl_surface().set_input_region(Some(region.wl_region()));
+    layer.commit();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let raw_display_handle = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+        NonNull::new(conn.backend().display_ptr() as *mut _).ok_or("null wl_display")?,
+    ));
+    let raw_window_handle = RawWindowHandle::Wayland(WaylandWindowHandle::new(
+        NonNull::new(layer.wl_surface().id().as_ptr() as *mut _).ok_or("null wl_surface")?,
+    ));
+    let surface = unsafe {
+        instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(raw_display_handle),
+                raw_window_handle,
+            })
+            .map_err(|e| format!("create_surface: {e}"))?
+    };
+
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|e| format!("request_adapter: {e}"))?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("request_device: {e}"))?;
+
+    let caps = surface.get_capabilities(&adapter);
+    let format = pick_surface_format(&caps);
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: 1,
+        height: 1,
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+        color_space: wgpu::SurfaceColorSpace::default(),
+    };
+
+    let renderer = Renderer::new(device, queue, format, &app.scene);
+
+    let mut event_loop: EventLoop<LayerApp> =
+        EventLoop::try_new().map_err(|e| format!("calloop: {e}"))?;
+    let loop_handle = event_loop.handle();
+
+    let (ping, ping_src) = calloop::ping::make_ping().map_err(|e| format!("ping: {e}"))?;
+    let control = ControlServer::bind(socket_path, move || {
+        ping.ping();
+    })?;
+
+    loop_handle
+        .insert_source(ping_src, |_, _, state| {
+            state.drain_control();
+        })
+        .map_err(|e| format!("insert ping: {e}"))?;
+
+    WaylandSource::new(conn, event_queue)
+        .insert(loop_handle.clone())
+        .map_err(|e| format!("insert wayland: {e}"))?;
+
+    let mut state = LayerApp {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        layer,
+        surface: Some(surface),
+        config,
+        renderer,
+        app,
+        control,
+        weather,
+        export,
+        last_export_check: Instant::now() - Duration::from_secs(120),
+        loop_handle,
+        timer_token: None,
+        configured: false,
+        frame_ready: false,
+        draw_due: true,
+        logical_w: 0,
+        logical_h: 0,
+        scale_factor: 1,
+        exit: false,
+    };
+
+    while !state.exit {
+        state.drain_control();
+        if state.exit {
+            break;
+        }
+        state.maybe_draw(&qh);
+        event_loop
+            .dispatch(None, &mut state)
+            .map_err(|e| format!("dispatch: {e}"))?;
+    }
+
+    // Drop wgpu::Surface before LayerSurface (required by Wayland/Vulkan).
+    drop(state.surface.take());
+    drop(state.layer);
+    Ok(())
+}

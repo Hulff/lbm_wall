@@ -1,7 +1,7 @@
 # State
 
 ## Position
-Phase 3 executed (`lbm_services`: 48 tests, weather sources Ukishima cache + Open-Meteo via curl, export gate; `simday_export` gives 10 exports/day, min gap 10 min). Live Open-Meteo fetch not run (sandbox has no network). Next: Phase 4 (renderer).
+Phase 4 executed (`lbm_wall`: wgpu renderer, winit preview window, layer-shell wallpaper backend, control socket, background workers, `scripts/measure.sh`). Awaiting manual checks: `--window` preview vs `lbm_preview.py`, Hyprland layer-shell wallpaper, and `scripts/measure.sh`. Next: Phase 5 (polish).
 
 ## Decisions
 - Phase 0 verified by user: preview works on a real scene.

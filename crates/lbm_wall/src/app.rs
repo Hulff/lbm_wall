@@ -1,0 +1,186 @@
+//! Shared application state for both window and layer-shell backends.
+
+use crate::control::Cmd;
+use lbm_core::{
+    crossfade::DEFAULT_FADE_SECS,
+    schedule::next_change,
+    Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub struct App {
+    pub scene: Scene,
+    pub scene_path: PathBuf,
+    pub paused: bool,
+    pub visible: bool,
+    pub frames: u64,
+    pub started: Instant,
+    pub anim_t: f64,
+    pub last_tick: Instant,
+    pub weather_state: WeatherState,
+    pub blend_window: f64,
+    pub time_override: Option<f64>,
+    pub weather_override: Option<Weather>,
+    pub smooth_upscale: bool,
+    pub contain: bool,
+    tz_offset_secs: i64,
+}
+
+impl App {
+    pub fn new(
+        scene: Scene,
+        scene_path: PathBuf,
+        initial_weather: Weather,
+        time_override: Option<f64>,
+        weather_override: Option<Weather>,
+        smooth_upscale: bool,
+        contain: bool,
+    ) -> Self {
+        let now = Instant::now();
+        let w = weather_override.unwrap_or(initial_weather);
+        let weather_state = WeatherState::new(w, scene.grades, DEFAULT_FADE_SECS);
+        App {
+            scene,
+            scene_path,
+            paused: false,
+            visible: true,
+            frames: 0,
+            started: now,
+            anim_t: 0.0,
+            last_tick: now,
+            weather_state,
+            blend_window: DEFAULT_BLEND_WINDOW,
+            time_override,
+            weather_override,
+            smooth_upscale,
+            contain,
+            tz_offset_secs: local_tz_offset_secs(),
+        }
+    }
+
+    /// Seconds since local midnight (or the overridden time).
+    pub fn secs_of_day(&self) -> f64 {
+        if let Some(t) = self.time_override {
+            return t.rem_euclid(DAY as f64);
+        }
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        (unix + self.tz_offset_secs as f64).rem_euclid(DAY as f64)
+    }
+
+    /// Advance animation clock (only when unpaused) and update weather target.
+    pub fn tick(&mut self, now: Instant, latest_weather: Option<Weather>) {
+        let dt = now.duration_since(self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        if !self.paused {
+            self.anim_t += dt;
+        }
+        let target = self.weather_override.or(latest_weather);
+        if let Some(w) = target {
+            self.weather_state.set_target(w, self.anim_t);
+        }
+    }
+
+    pub fn current_palette_and_grade(&self) -> (Vec<[u8; 3]>, Grade) {
+        let pal = self.scene.palette_at(self.secs_of_day(), self.anim_t, self.blend_window);
+        let grade = self.weather_state.grade_at(self.anim_t);
+        (pal, grade)
+    }
+
+    /// Time until the next palette or grade change. `None` while paused.
+    pub fn next_wait(&self) -> Option<Duration> {
+        if self.paused {
+            return None;
+        }
+        let fading = self.weather_state.is_fading(self.anim_t);
+        let secs = next_change(&self.scene, self.secs_of_day(), self.anim_t, self.blend_window, fading);
+        Some(Duration::from_secs_f64(secs))
+    }
+
+    pub fn set_scene(&mut self, path: PathBuf) -> Result<(), String> {
+        let scene = Scene::load(&path).map_err(|e| format!("{e}"))?;
+        let target = self.weather_state.target();
+        self.weather_state = WeatherState::new(target, scene.grades, DEFAULT_FADE_SECS);
+        self.scene = scene;
+        self.scene_path = path;
+        Ok(())
+    }
+
+    pub fn weather_name(&self) -> &'static str {
+        match self.weather_state.target() {
+            Weather::Clear => "clear",
+            Weather::Cloudy => "cloudy",
+            Weather::Rain => "rain",
+        }
+    }
+
+    pub fn status_json(&self) -> String {
+        serde_json::json!({
+            "scene": self.scene_path.to_string_lossy(),
+            "paused": self.paused,
+            "weather": self.weather_name(),
+            "frames": self.frames,
+            "visible": self.visible,
+            "uptime": self.started.elapsed().as_secs(),
+        })
+        .to_string()
+    }
+
+    /// Handle a control command. Returns `(reply_line, should_quit, scene_changed, need_redraw)`.
+    pub fn handle_command(&mut self, cmd: Cmd) -> (String, bool, bool, bool) {
+        match cmd {
+            Cmd::SetScene(p) => match self.set_scene(p) {
+                Ok(()) => ("ok".into(), false, true, true),
+                Err(e) => (format!("error: {e}"), false, false, false),
+            },
+            Cmd::Pause => {
+                self.paused = true;
+                ("ok".into(), false, false, false)
+            }
+            Cmd::Resume => {
+                self.paused = false;
+                self.last_tick = Instant::now();
+                ("ok".into(), false, false, true)
+            }
+            Cmd::Status => (self.status_json(), false, false, false),
+            Cmd::Quit => ("ok".into(), true, false, false),
+        }
+    }
+}
+
+/// Read local UTC offset once at startup using `date +%z` (zero extra deps).
+fn local_tz_offset_secs() -> i64 {
+    let out = std::process::Command::new("date").arg("+%z").output().ok();
+    let Some(out) = out else { return 0 };
+    let s = String::from_utf8_lossy(&out.stdout);
+    parse_tz_offset(s.trim()).unwrap_or(0)
+}
+
+fn parse_tz_offset(s: &str) -> Option<i64> {
+    if s.len() != 5 {
+        return None;
+    }
+    let sign = match s.as_bytes()[0] {
+        b'+' => 1i64,
+        b'-' => -1i64,
+        _ => return None,
+    };
+    let hh: i64 = s[1..3].parse().ok()?;
+    let mm: i64 = s[3..5].parse().ok()?;
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tz_offset() {
+        assert_eq!(parse_tz_offset("-0300"), Some(-10800));
+        assert_eq!(parse_tz_offset("+0530"), Some(19800));
+        assert_eq!(parse_tz_offset("bad"), None);
+    }
+}

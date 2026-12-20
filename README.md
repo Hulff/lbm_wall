@@ -117,3 +117,34 @@ If swaybg-lbm rejects the files, regenerate with `--format ilbm`.
 ## Scene bundles
 
 `python3 scene2bundle.py lbm_js/may.js` writes `bundles/may/` (indices.bin, palettes.bin, scene.json, hist.json). The bundle is the main format; `libs/worlds2lbm.py` LBM export stays as a side output. `lbm_preview.py` accepts a bundle directory. Tests: `python3 -m unittest tests.test_bundle` (about 50 s, json5 parsing).
+
+## Rust renderer (`lbm_wall`)
+
+Build: `cargo build --offline --release -p lbm_wall`
+
+Preview window (works on any desktop):
+
+```bash
+target/release/lbm_wall --window bundles/may
+# Keys: Space pause, Left/Right time ±30m, W weather, N smooth/nearest, Q/Esc quit
+```
+
+Wallpaper mode on Hyprland (wlr-layer-shell):
+
+```ini
+# hyprland.conf
+exec-once = /path/to/lbm_wall --config ~/.config/lbm_wall/config.toml
+```
+
+Control socket (`$XDG_RUNTIME_DIR/lbm_wall.sock`, mode 0600):
+
+```bash
+lbm_wall ctl status
+lbm_wall ctl pause
+lbm_wall ctl resume
+lbm_wall ctl set-scene bundles/may
+lbm_wall ctl quit
+```
+
+Idle measurement: `scripts/measure.sh "$(pidof lbm_wall)" 60`
+

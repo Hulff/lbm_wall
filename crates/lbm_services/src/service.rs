@@ -16,7 +16,7 @@ pub trait CodeSource {
 }
 
 pub struct WeatherService {
-    sources: Vec<Box<dyn CodeSource>>,
+    sources: Vec<Box<dyn CodeSource + Send>>,
     cache_path: Option<PathBuf>,
     poll_secs: u64,
     last_poll: Option<u64>,
@@ -29,7 +29,7 @@ pub fn system_now() -> u64 {
 }
 
 impl WeatherService {
-    pub fn new(sources: Vec<Box<dyn CodeSource>>, cache_path: Option<PathBuf>, poll_secs: u64) -> Self {
+    pub fn new(sources: Vec<Box<dyn CodeSource + Send>>, cache_path: Option<PathBuf>, poll_secs: u64) -> Self {
         let last = cache_path
             .as_deref()
             .and_then(cache::load)
@@ -78,8 +78,8 @@ pub fn build(cfg: &Config) -> WeatherService {
         (Some(a), Some(b)) => Some((a, b)),
         _ => ukishima.location(),
     };
-    let mut sources: Vec<Box<dyn CodeSource>> = Vec::new();
-    let om = |sources: &mut Vec<Box<dyn CodeSource>>| {
+    let mut sources: Vec<Box<dyn CodeSource + Send>> = Vec::new();
+    let om = |sources: &mut Vec<Box<dyn CodeSource + Send>>| {
         if let Some((lat, lon)) = coords {
             sources.push(Box::new(OpenMeteo { http: CurlGet, lat, lon }));
         }
@@ -99,19 +99,19 @@ pub fn build(cfg: &Config) -> WeatherService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    struct Scripted(Rc<Cell<Option<i32>>>, Rc<Cell<u32>>);
+    struct Scripted(Arc<Mutex<Option<i32>>>, Arc<AtomicU32>);
     impl CodeSource for Scripted {
         fn fetch(&mut self, _now: u64) -> Option<i32> {
-            self.1.set(self.1.get() + 1);
-            self.0.get()
+            self.1.fetch_add(1, Ordering::Relaxed);
+            *self.0.lock().unwrap()
         }
     }
 
-    fn scripted(v: Option<i32>) -> (Box<dyn CodeSource>, Rc<Cell<Option<i32>>>, Rc<Cell<u32>>) {
-        let (c, n) = (Rc::new(Cell::new(v)), Rc::new(Cell::new(0)));
+    fn scripted(v: Option<i32>) -> (Box<dyn CodeSource + Send>, Arc<Mutex<Option<i32>>>, Arc<AtomicU32>) {
+        let (c, n) = (Arc::new(Mutex::new(v)), Arc::new(AtomicU32::new(0)));
         (Box::new(Scripted(c.clone(), n.clone())), c, n)
     }
 
@@ -130,8 +130,8 @@ mod tests {
         let (b, _, bn) = scripted(Some(0));
         let mut s = WeatherService::new(vec![a, b], None, 100);
         assert_eq!(s.update(0), Weather::Rain);
-        assert_eq!(bn.get(), 0);
-        ac.set(None);
+        assert_eq!(bn.load(Ordering::Relaxed), 0);
+        *ac.lock().unwrap() = None;
         assert_eq!(s.update(100), Weather::Clear); // fell through to b = code 0
     }
     #[test]
@@ -140,16 +140,16 @@ mod tests {
         let mut s = WeatherService::new(vec![a], None, 1200);
         s.update(0);
         s.update(600);
-        assert_eq!(n.get(), 1);
+        assert_eq!(n.load(Ordering::Relaxed), 1);
         s.update(1200);
-        assert_eq!(n.get(), 2);
+        assert_eq!(n.load(Ordering::Relaxed), 2);
     }
     #[test]
     fn failed_poll_keeps_last() {
         let (a, ac, _) = scripted(Some(63));
         let mut s = WeatherService::new(vec![a], None, 100);
         assert_eq!(s.update(0), Weather::Rain);
-        ac.set(None);
+        *ac.lock().unwrap() = None;
         assert_eq!(s.update(500), Weather::Rain);
     }
     #[test]

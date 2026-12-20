@@ -1,0 +1,283 @@
+//! winit window backend for previewing scenes on any desktop.
+
+use crate::app::App;
+use crate::control::ControlServer;
+use crate::render::{pick_surface_format, Renderer};
+use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
+use lbm_core::Weather;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
+
+struct GpuState {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+}
+
+struct WindowApp {
+    app: App,
+    gpu: Option<GpuState>,
+    control: ControlServer,
+    weather: Option<WeatherWorker>,
+    export: Option<ExportWorker>,
+    last_export_check: Instant,
+}
+
+impl WindowApp {
+    fn drain_control(&mut self, event_loop: &ActiveEventLoop) {
+        while let Some(msg) = self.control.try_recv() {
+            let (reply, quit, scene_changed, need_redraw) = self.app.handle_command(msg.cmd);
+            if scene_changed {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.renderer.set_scene(&self.app.scene);
+                }
+            }
+            let _ = msg.reply.send(reply);
+            if quit {
+                event_loop.exit();
+                return;
+            }
+            if need_redraw {
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        let now = Instant::now();
+        let latest_w = self.weather.as_ref().map(|w| w.latest());
+        self.app.tick(now, latest_w);
+
+        let Some(gpu) = &mut self.gpu else { return };
+        if gpu.config.width == 0 || gpu.config.height == 0 {
+            return;
+        }
+
+        let (pal, grade) = self.app.current_palette_and_grade();
+        gpu.renderer.upload_palette(&pal);
+
+        match gpu.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex) => {
+                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                gpu.renderer.render_to_view(
+                    &view,
+                    gpu.config.width,
+                    gpu.config.height,
+                    &grade,
+                    self.app.smooth_upscale,
+                    self.app.contain,
+                );
+                gpu.renderer.queue().present(tex);
+                self.app.frames += 1;
+            }
+            wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
+                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                gpu.renderer.render_to_view(
+                    &view,
+                    gpu.config.width,
+                    gpu.config.height,
+                    &grade,
+                    self.app.smooth_upscale,
+                    self.app.contain,
+                );
+                gpu.renderer.queue().present(tex);
+                self.app.frames += 1;
+                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
+            wgpu::CurrentSurfaceTexture::Validation => {
+                eprintln!("wgpu surface validation error");
+            }
+        }
+
+        if let Some(ew) = &self.export {
+            if now.duration_since(self.last_export_check) >= Duration::from_secs(60) {
+                self.last_export_check = now;
+                ew.submit(ExportRequest::from_scene(
+                    &self.app.scene,
+                    self.app.secs_of_day(),
+                    self.app.weather_state.target(),
+                    grade,
+                ));
+            }
+        }
+    }
+
+    fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
+        if let Some(wait) = self.app.next_wait() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}
+
+impl ApplicationHandler<()> for WindowApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("lbm_wall preview")
+            .with_inner_size(LogicalSize::new(
+                self.app.scene.width as f64,
+                self.app.scene.height as f64,
+            ));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let size = window.inner_size();
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance.create_surface(window.clone()).expect("create surface");
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("no suitable GPU adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("request device");
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = pick_surface_format(&caps);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::default(),
+        };
+        surface.configure(&device, &config);
+
+        let renderer = Renderer::new(device, queue, format, &self.app.scene);
+        self.gpu = Some(GpuState { window, surface, config, renderer });
+        self.draw();
+        self.update_control_flow(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
+        self.drain_control(event_loop);
+        self.update_control_flow(event_loop);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.drain_control(event_loop);
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            if let Some(gpu) = &self.gpu {
+                gpu.window.request_redraw();
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.config.width = size.width;
+                    gpu.config.height = size.height;
+                    if size.width > 0 && size.height > 0 {
+                        gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                        gpu.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                self.update_control_flow(event_loop);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let mut redraw = true;
+                match &event.logical_key {
+                    Key::Named(NamedKey::Space) => {
+                        self.app.paused = !self.app.paused;
+                        if !self.app.paused {
+                            self.app.last_tick = Instant::now();
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowRight) => {
+                        let base = self.app.time_override.unwrap_or_else(|| self.app.secs_of_day());
+                        self.app.time_override = Some((base + 1800.0).rem_euclid(86400.0));
+                    }
+                    Key::Named(NamedKey::ArrowLeft) => {
+                        let base = self.app.time_override.unwrap_or_else(|| self.app.secs_of_day());
+                        self.app.time_override = Some((base - 1800.0).rem_euclid(86400.0));
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("q") => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("w") => {
+                        self.app.weather_override = match self.app.weather_override {
+                            None => Some(Weather::Clear),
+                            Some(Weather::Clear) => Some(Weather::Cloudy),
+                            Some(Weather::Cloudy) => Some(Weather::Rain),
+                            Some(Weather::Rain) => None,
+                        };
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("n") => {
+                        self.app.smooth_upscale = !self.app.smooth_upscale;
+                    }
+                    _ => redraw = false,
+                }
+                if redraw {
+                    if let Some(gpu) = &self.gpu {
+                        gpu.window.request_redraw();
+                    }
+                    self.update_control_flow(event_loop);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn run(
+    app: App,
+    socket_path: std::path::PathBuf,
+    weather: Option<WeatherWorker>,
+    export: Option<ExportWorker>,
+) -> Result<(), String> {
+    let event_loop = EventLoop::<()>::with_user_event()
+        .build()
+        .map_err(|e| format!("event loop: {e}"))?;
+    let proxy = event_loop.create_proxy();
+    let control = ControlServer::bind(socket_path, move || {
+        let _ = proxy.send_event(());
+    })?;
+    let mut state = WindowApp {
+        app,
+        gpu: None,
+        control,
+        weather,
+        export,
+        last_export_check: Instant::now() - Duration::from_secs(120),
+    };
+    event_loop.run_app(&mut state).map_err(|e| format!("event loop: {e}"))
+}

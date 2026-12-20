@@ -5,6 +5,7 @@ pub mod bundle;
 pub mod crossfade;
 pub mod cycle;
 pub mod grade;
+pub mod schedule;
 pub mod sim;
 pub mod time;
 pub mod weather;
