@@ -9,16 +9,19 @@ mod workers;
 
 use app::App;
 use control::{default_socket_path, send_command};
-use lbm_core::{FillMode, FilterMode, PanMode, ScaleMode, Scene, Weather};
+use lbm_core::{FillMode, FilterMode, PanMode, ScaleMode, Scene, Weather, DEFAULT_BLEND_WINDOW};
 use lbm_services::config::Config;
+use lbm_services::export::png_bytes;
+use lbm_services::fsutil::atomic_write;
 use lbm_services::service;
 use std::path::PathBuf;
 use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--stats] [--fps N] [--output NAME] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--pan off|slow] [--pan-period SECS] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--fps N] [--output NAME] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--pan off|slow] [--pan-period SECS] [--discrete] [--rain-overlay] [--on-change-hook CMD] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
+lbm_wall thumb BUNDLE_DIR OUT.png [--time HH:MM]
 ";
 
 fn parse_time(s: &str) -> Result<f64, String> {
@@ -103,11 +106,46 @@ fn run_ctl(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     Ok(())
 }
 
+fn render_thumb(bundle: &std::path::Path, out: &std::path::Path, secs: f64) -> Result<(), String> {
+    let scene = Scene::load(bundle).map_err(|e| format!("cannot load {}: {e}", bundle.display()))?;
+    let pal = scene.palette_at(secs, 0.0, DEFAULT_BLEND_WINDOW);
+    let rgb: Vec<u8> = scene.indices.iter().flat_map(|&i| pal[i as usize]).collect();
+    let bytes = png_bytes(scene.width, scene.height, &rgb).map_err(|e| format!("png: {e}"))?;
+    atomic_write(out, &bytes).map_err(|e| format!("write {}: {e}", out.display()))
+}
+
+fn run_thumb(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut bundle: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut secs = 43200.0; // noon default
+    while let Some(a) = args.next() {
+        if a == "--time" {
+            secs = parse_time(&args.next().ok_or("--time requires HH:MM")?)?;
+        } else if bundle.is_none() {
+            bundle = Some(PathBuf::from(a));
+        } else if out.is_none() {
+            out = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument: {a}"));
+        }
+    }
+    let bundle = bundle.ok_or("thumb requires BUNDLE_DIR and OUT.png")?;
+    let out = out.ok_or("thumb requires OUT.png")?;
+    render_thumb(&bundle, &out, secs)
+}
+
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1).peekable();
-    if args.peek().map(|s| s.as_str()) == Some("ctl") {
-        args.next();
-        return run_ctl(args);
+    match args.peek().map(|s| s.as_str()) {
+        Some("ctl") => {
+            args.next();
+            return run_ctl(args);
+        }
+        Some("thumb") => {
+            args.next();
+            return run_thumb(args);
+        }
+        _ => {}
     }
 
     let mut use_window = false;
@@ -128,6 +166,8 @@ fn run() -> Result<(), String> {
     let mut pan_opt: Option<PanMode> = None;
     let mut pan_period_opt: Option<f64> = None;
     let mut rain_overlay_opt: Option<bool> = None;
+    let mut smooth_cycle_opt: Option<bool> = None;
+    let mut hook_opt: Option<String> = None;
     let mut scene_arg: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
@@ -176,6 +216,10 @@ fn run() -> Result<(), String> {
                 pan_period_opt = Some(v.max(10.0));
             }
             "--rain-overlay" => rain_overlay_opt = Some(true),
+            "--discrete" => smooth_cycle_opt = Some(false),
+            "--on-change-hook" => {
+                hook_opt = Some(args.next().ok_or("--on-change-hook requires CMD")?);
+            }
             "--nearest" => {
                 smooth_opt = Some(false);
                 filter_opt = Some(FilterMode::Nearest);
@@ -208,7 +252,10 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let cfg = Config::load(&config_path)?;
+    let mut cfg = Config::load(&config_path)?;
+    if let Some(h) = hook_opt {
+        cfg.export.on_change_hook = Some(h);
+    }
     let scale_mode = scale_mode_opt
         .or_else(|| contain_opt.map(|c| if c { ScaleMode::Fit } else { ScaleMode::Cover }))
         .unwrap_or(cfg.render.scale_mode);
@@ -221,6 +268,7 @@ fn run() -> Result<(), String> {
     let pan = pan_opt.unwrap_or(cfg.render.pan);
     let pan_period_secs = pan_period_opt.unwrap_or(cfg.render.pan_period_secs);
     let rain_overlay = rain_overlay_opt.unwrap_or(cfg.render.rain_overlay);
+    let smooth_cycle = smooth_cycle_opt.unwrap_or(cfg.render.smooth_cycle);
     let scene_path = scene_arg
         .or_else(|| cfg.scene.as_deref().map(lbm_services::config::expand))
         .ok_or("no scene bundle given (pass BUNDLE_DIR or set scene in config.toml)")?;
@@ -255,7 +303,7 @@ fn run() -> Result<(), String> {
         pan,
         pan_period_secs,
         rain_overlay,
-        cfg.render.smooth_cycle,
+        smooth_cycle,
         max_fps,
         cfg.render.fps,
         cfg.power,
@@ -287,5 +335,19 @@ mod tests {
         assert!(parse_time("12").is_err());
         assert_eq!(parse_weather("rain"), Ok(Weather::Rain));
         assert!(parse_weather("hail").is_err());
+    }
+
+    #[test]
+    fn renders_thumb_png() {
+        let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bundles/may");
+        if !bundle.exists() {
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("lbm_thumb_test_{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        render_thumb(&bundle, &out, 43200.0).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        std::fs::remove_file(out).unwrap();
     }
 }
