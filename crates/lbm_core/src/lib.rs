@@ -27,6 +27,10 @@ impl Scene {
     /// (blend between timeline palettes, then cycle stepping).
     /// Mirrors `Engine.palette` in lbm_engine.py.
     pub fn palette_at(&self, secs: f64, t: f64, window: f64) -> Colors {
+        self.palette_at_mode(secs, t, window, false)
+    }
+
+    pub fn palette_at_mode(&self, secs: f64, t: f64, window: f64, smooth_cycle: bool) -> Colors {
         let pair = palette_pair(secs, &self.timeline, window);
         let pa = &self.palettes[pair.a];
         let (colors, cycles) = if pair.blend > 0.0 {
@@ -48,6 +52,10 @@ impl Scene {
         } else {
             (pa.colors.clone(), &pa.cycles)
         };
-        cycle::apply_cycles(&colors, cycles, t)
+        if smooth_cycle {
+            cycle::apply_cycles_smooth(&colors, cycles, t)
+        } else {
+            cycle::apply_cycles(&colors, cycles, t)
+        }
     }
 }

@@ -45,9 +45,10 @@ impl WindowApp {
         let secs = self.app.secs_of_day() as u64 % 86400;
         let (hh, mm) = (secs / 3600, (secs % 3600) / 60);
         let (fps, ms) = self.stats.fps_and_ms();
+        let mode = if self.app.smooth_cycle { "suave" } else { "discreto" };
         let paused = if self.app.paused { " | PAUSED" } else { "" };
         let title = format!(
-            "lbm_wall | {hh:02}:{mm:02} | {} | discreto | {fps:.1} fps ({ms:.2} ms){paused}",
+            "lbm_wall | {hh:02}:{mm:02} | {} | {mode} | {fps:.1} fps ({ms:.2} ms){paused}",
             self.app.weather_name()
         );
         gpu.window.set_title(&title);
@@ -153,18 +154,19 @@ impl WindowApp {
             return;
         }
         if self.app.is_animating() {
-            if let Some(fps) = self.app.max_fps {
+            if let Some(fps) = self.app.anim_fps_cap() {
                 let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
                 let deadline = Instant::now() + interval;
                 self.next_deadline = Some(deadline);
                 event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else if let Some(wait) = self.app.next_wait() {
+                // Discrete cycle mode: sleep until the next step boundary.
+                let deadline = Instant::now() + wait;
+                self.next_deadline = Some(deadline);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
             } else {
-                // VSync-driven when animating without an explicit FPS cap.
                 self.next_deadline = None;
                 event_loop.set_control_flow(ControlFlow::Wait);
-                if let Some(gpu) = &self.gpu {
-                    gpu.window.request_redraw();
-                }
             }
         } else if let Some(wait) = self.app.next_wait() {
             let deadline = Instant::now() + wait;
@@ -315,6 +317,10 @@ impl ApplicationHandler<()> for WindowApp {
                     }
                     Key::Character(c) if c.eq_ignore_ascii_case("n") => {
                         self.app.smooth_upscale = !self.app.smooth_upscale;
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("b") => {
+                        self.app.smooth_cycle = !self.app.smooth_cycle;
+                        self.app.invalidate_frame();
                     }
                     _ => redraw = false,
                 }

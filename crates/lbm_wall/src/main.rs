@@ -149,8 +149,10 @@ fn run() -> Result<(), String> {
         time_override,
         weather_override,
         smooth,
+        cfg.render.smooth_cycle,
         contain,
         max_fps,
+        cfg.render.fps,
     );
 
     if use_window {

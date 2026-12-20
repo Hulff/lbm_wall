@@ -80,7 +80,7 @@ impl LayerApp {
             return;
         }
         let wait = if self.app.is_animating() {
-            if let Some(fps) = self.app.max_fps {
+            if let Some(fps) = self.app.anim_fps_cap() {
                 let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
                 let elapsed = self.last_draw.map_or(interval, |t| t.elapsed());
                 if elapsed >= interval {
@@ -89,9 +89,8 @@ impl LayerApp {
                 }
                 interval - elapsed
             } else {
-                // Wayland frame callback drives the clock when animating without cap.
-                self.draw_due = true;
-                return;
+                let Some(w) = self.app.next_wait() else { return };
+                w
             }
         } else {
             let Some(w) = self.app.next_wait() else { return };
@@ -257,8 +256,8 @@ impl CompositorHandler for LayerApp {
     ) {
         self.frame_ready = true;
         self.app.visible = true;
-        if self.app.is_animating() && self.app.max_fps.is_none() {
-            self.draw_due = true;
+        if self.app.is_animating() && self.app.anim_fps_cap().is_none() {
+            // Discrete mode wakes via timer; smooth mode wakes via timer at anim_fps_cap.
         }
         self.maybe_draw(qh);
     }

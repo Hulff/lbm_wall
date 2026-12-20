@@ -37,12 +37,26 @@ impl Default for ExportCfg {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RenderCfg {
+    pub smooth_cycle: bool,
+    pub fps: u32,
+}
+
+impl Default for RenderCfg {
+    fn default() -> Self {
+        RenderCfg { smooth_cycle: true, fps: 30 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub scene: Option<String>,
     pub weather: WeatherCfg,
     pub export: ExportCfg,
+    pub render: RenderCfg,
 }
 
 impl Config {
@@ -52,6 +66,7 @@ impl Config {
             return Err(format!("weather.source: unknown value {:?}", c.weather.source));
         }
         c.weather.poll_minutes = c.weather.poll_minutes.clamp(15, 30);
+        c.render.fps = c.render.fps.max(1);
         if !(c.export.threshold.is_finite() && c.export.threshold >= 0.0) {
             c.export.threshold = ExportCfg::default().threshold;
         }
@@ -102,6 +117,14 @@ mod tests {
         assert_eq!(c, Config::default());
         assert_eq!(c.weather.source, "auto");
         assert_eq!(c.export.min_interval_minutes, 10);
+        assert!(c.render.smooth_cycle);
+        assert_eq!(c.render.fps, 30);
+    }
+    #[test]
+    fn render_config() {
+        let c = Config::parse("[render]\nsmooth_cycle = false\nfps = 0\n").unwrap();
+        assert!(!c.render.smooth_cycle);
+        assert_eq!(c.render.fps, 1);
     }
     #[test]
     fn poll_minutes_clamped() {

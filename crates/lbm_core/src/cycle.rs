@@ -18,7 +18,7 @@ pub fn cycle_offset(rate: i64, flags: i64, size: usize, t: f64) -> usize {
     }
 }
 
-/// Rotate each cycle range. Out-of-range or empty cycles are ignored.
+/// Rotate each cycle range discretely. Out-of-range or empty cycles are ignored.
 pub fn apply_cycles(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]> {
     let mut cur = colors.to_vec();
     for c in cycles {
@@ -30,6 +30,37 @@ pub fn apply_cycles(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]
         let off = cycle_offset(c.rate, c.flags, size, t);
         for i in 0..size {
             cur[lo + (i + off) % size] = colors[lo + i];
+        }
+    }
+    cur
+}
+
+/// Rotate each cycle range with fractional blending (`blendShift`) between consecutive steps.
+pub fn apply_cycles_smooth(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]> {
+    let mut cur = colors.to_vec();
+    for c in cycles {
+        if c.rate <= 0 || c.high <= c.low || c.low < 0 || c.high as usize >= colors.len() {
+            continue;
+        }
+        let (lo, hi) = (c.low as usize, c.high as usize);
+        let size = hi - lo + 1;
+        let phase = t * c.rate as f64 / RATE_DIV;
+        let floor_p = phase.floor();
+        let frac = phase - floor_p;
+        let step0 = (floor_p as i64).rem_euclid(size as i64) as usize;
+        let step1 = (step0 + 1) % size;
+        let (off0, off1) = if c.flags & 2 != 0 {
+            ((size - step0) % size, (size - step1) % size)
+        } else {
+            (step0, step1)
+        };
+        for j in 0..size {
+            let c0 = colors[lo + (j + size - off0) % size];
+            let c1 = colors[lo + (j + size - off1) % size];
+            for ch in 0..3 {
+                cur[lo + j][ch] =
+                    (c0[ch] as f64 * (1.0 - frac) + c1[ch] as f64 * frac).round_ties_even() as u8;
+            }
         }
     }
     cur
@@ -88,5 +119,46 @@ mod tests {
     #[test]
     fn reverse_at_zero_offset_stays_zero() {
         assert_eq!(cycle_offset(280, 2, 4, 0.0), 0);
+    }
+    #[test]
+    fn smooth_at_zero_frac_matches_discrete() {
+        let c = ramp(8);
+        for flags in [0, 2] {
+            for t in [0.0, 1.0, 2.0, 3.0] {
+                assert_eq!(
+                    apply_cycles_smooth(&c, &[cyc(280, flags, 0, 3)], t),
+                    apply_cycles(&c, &[cyc(280, flags, 0, 3)], t)
+                );
+            }
+        }
+    }
+    #[test]
+    fn smooth_at_half_frac_averages_neighbors() {
+        let mut c = vec![[0u8; 3]; 8];
+        c[0] = [0, 0, 0];
+        c[1] = [100, 0, 0];
+        c[2] = [200, 0, 0];
+        c[3] = [40, 0, 0];
+        // At t=0.5, rate=280 -> phase=0.5: slot 1 blends c[1] (off0=0) and c[0] (off1=1) = 50.
+        let out = apply_cycles_smooth(&c, &[cyc(280, 0, 0, 3)], 0.5);
+        assert_eq!(out[1][0], 50);
+        assert_eq!(out[2][0], 150);
+        assert_eq!(out[3][0], 120);
+        assert_eq!(out[0][0], 20); // wrap-around between c[0]=0 and c[3]=40
+    }
+    #[test]
+    fn smooth_reverse_and_wrap_around() {
+        let mut c = vec![[0u8; 3]; 6];
+        c[2] = [0, 0, 0];
+        c[3] = [100, 0, 0];
+        c[4] = [200, 0, 0];
+        // Reverse at t=0.5: slot 2 blends c[2] (off0=0) and c[3] (off1=2 -> 2+3-2=3) = 50.
+        // Slot 4 blends c[4] and c[2] (wrap-around) = 100.
+        let out = apply_cycles_smooth(&c, &[cyc(280, 2, 2, 4)], 0.5);
+        assert_eq!(out[2][0], 50);
+        assert_eq!(out[3][0], 150);
+        assert_eq!(out[4][0], 100);
+        assert_eq!(out[0][0], 0);
+        assert_eq!(out[5][0], 0);
     }
 }

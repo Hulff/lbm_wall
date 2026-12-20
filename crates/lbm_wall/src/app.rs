@@ -88,8 +88,10 @@ pub struct App {
     pub time_override: Option<f64>,
     pub weather_override: Option<Weather>,
     pub smooth_upscale: bool,
+    pub smooth_cycle: bool,
     pub contain: bool,
     pub max_fps: Option<u32>,
+    pub smooth_fps: u32,
     last_frame: Option<(Vec<[u8; 3]>, Grade, bool, bool)>,
     tz_offset_secs: i64,
 }
@@ -103,8 +105,10 @@ impl App {
         time_override: Option<f64>,
         weather_override: Option<Weather>,
         smooth_upscale: bool,
+        smooth_cycle: bool,
         contain: bool,
         max_fps: Option<u32>,
+        smooth_fps: u32,
     ) -> Self {
         let now = Instant::now();
         let w = weather_override.unwrap_or(initial_weather);
@@ -123,8 +127,10 @@ impl App {
             time_override,
             weather_override,
             smooth_upscale,
+            smooth_cycle,
             contain,
             max_fps,
+            smooth_fps: smooth_fps.max(1),
             last_frame: None,
             tz_offset_secs: local_tz_offset_secs(),
         }
@@ -156,9 +162,20 @@ impl App {
     }
 
     pub fn current_palette_and_grade(&self) -> (Vec<[u8; 3]>, Grade) {
-        let pal = self.scene.palette_at(self.secs_of_day(), self.anim_t, self.blend_window);
+        let pal = self.scene.palette_at_mode(
+            self.secs_of_day(),
+            self.anim_t,
+            self.blend_window,
+            self.smooth_cycle,
+        );
         let grade = self.weather_state.grade_at(self.anim_t);
         (pal, grade)
+    }
+
+    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode,
+    /// else `None` (discrete mode sleeps until the next cycle step).
+    pub fn anim_fps_cap(&self) -> Option<u32> {
+        self.max_fps.or_else(|| self.smooth_cycle.then_some(self.smooth_fps))
     }
 
     /// Time until the next palette or grade change. `None` while paused.
@@ -316,8 +333,10 @@ mod tests {
             Some(0.0),
             None,
             true,
+            true,
             false,
             None,
+            30,
         );
         assert!(!app.is_animating());
 
@@ -328,8 +347,10 @@ mod tests {
             Some(0.0),
             None,
             true,
+            true,
             false,
             None,
+            30,
         );
         assert!(app_cyc.is_animating());
         app_cyc.paused = true;
@@ -338,15 +359,17 @@ mod tests {
 
     #[test]
     fn duplicate_frame_skipped() {
-        let app = App::new(
+        let mut app = App::new(
             dummy_scene(vec![]),
             PathBuf::from("."),
             Weather::Clear,
             Some(0.0),
             None,
             true,
+            true,
             false,
             None,
+            30,
         );
         let pal = vec![[10u8, 20, 30]; 256];
         assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
