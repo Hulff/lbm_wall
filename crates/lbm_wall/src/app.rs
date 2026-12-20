@@ -261,16 +261,17 @@ impl App {
         }
     }
 
-    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode or slow pan/rain,
+    /// Target FPS when animating: explicit `--fps` always wins, else `smooth_fps` in smooth mode or slow pan/rain,
     /// capped to `battery_fps` when on battery with `BatteryPolicy::Throttle`.
     pub fn anim_fps_cap(&self) -> Option<u32> {
+        if let Some(fps) = self.max_fps {
+            return Some(fps);
+        }
         let rain = self.rain_strength() > 0.001;
-        let base = self.max_fps.or_else(|| {
-            (self.smooth_cycle
-                || rain
-                || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
-                .then_some(self.smooth_fps)
-        });
+        let base = (self.smooth_cycle
+            || rain
+            || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
+            .then_some(self.smooth_fps);
         if self.on_battery && self.power.on_battery == BatteryPolicy::Throttle {
             Some(base.map_or(self.power.battery_fps, |f| f.min(self.power.battery_fps)))
         } else {
@@ -526,6 +527,9 @@ mod tests {
         app_cyc.paused = false;
         app_cyc.on_battery = true;
         assert_eq!(app_cyc.anim_fps_cap(), Some(10));
+        app_cyc.max_fps = Some(60);
+        assert_eq!(app_cyc.anim_fps_cap(), Some(60));
+        app_cyc.max_fps = None;
         app_cyc.power.on_battery = BatteryPolicy::Pause;
         assert!(!app_cyc.is_animating());
     }
