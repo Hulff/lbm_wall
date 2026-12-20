@@ -1,6 +1,6 @@
 //! winit window backend for previewing scenes on any desktop.
 
-use crate::app::App;
+use crate::app::{App, Stats};
 use crate::control::ControlServer;
 use crate::render::{pick_surface_format, Renderer};
 use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
@@ -28,9 +28,29 @@ struct WindowApp {
     weather: Option<WeatherWorker>,
     export: Option<ExportWorker>,
     last_export_check: Instant,
+    stats: Stats,
+    show_stats: bool,
+    last_title_update: Instant,
 }
 
 impl WindowApp {
+    fn refresh_title(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force && now.duration_since(self.last_title_update) < Duration::from_millis(250) {
+            return;
+        }
+        let Some(gpu) = &self.gpu else { return };
+        self.last_title_update = now;
+        let secs = self.app.secs_of_day() as u64 % 86400;
+        let (hh, mm) = (secs / 3600, (secs % 3600) / 60);
+        let (fps, ms) = self.stats.fps_and_ms();
+        let paused = if self.app.paused { " | PAUSED" } else { "" };
+        let title = format!(
+            "lbm_wall | {hh:02}:{mm:02} | {} | discreto | {fps:.1} fps ({ms:.2} ms){paused}",
+            self.app.weather_name()
+        );
+        gpu.window.set_title(&title);
+    }
     fn drain_control(&mut self, event_loop: &ActiveEventLoop) {
         while let Some(msg) = self.control.try_recv() {
             let (reply, quit, scene_changed, need_redraw) = self.app.handle_command(msg.cmd);
@@ -78,6 +98,7 @@ impl WindowApp {
                 );
                 gpu.renderer.queue().present(tex);
                 self.app.frames += 1;
+                self.stats.record_draw(Instant::now(), now.elapsed());
             }
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
                 let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -91,6 +112,7 @@ impl WindowApp {
                 );
                 gpu.renderer.queue().present(tex);
                 self.app.frames += 1;
+                self.stats.record_draw(Instant::now(), now.elapsed());
                 gpu.surface.configure(gpu.renderer.device(), &gpu.config);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -113,6 +135,7 @@ impl WindowApp {
                 ));
             }
         }
+        self.refresh_title(false);
     }
 
     fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
@@ -178,6 +201,7 @@ impl ApplicationHandler<()> for WindowApp {
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.stats.wakeups += 1;
         self.drain_control(event_loop);
         if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
             if let Some(gpu) = &self.gpu {
@@ -247,6 +271,7 @@ impl ApplicationHandler<()> for WindowApp {
                     _ => redraw = false,
                 }
                 if redraw {
+                    self.refresh_title(true);
                     if let Some(gpu) = &self.gpu {
                         gpu.window.request_redraw();
                     }
@@ -263,6 +288,7 @@ pub fn run(
     socket_path: std::path::PathBuf,
     weather: Option<WeatherWorker>,
     export: Option<ExportWorker>,
+    show_stats: bool,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -271,13 +297,21 @@ pub fn run(
     let control = ControlServer::bind(socket_path, move || {
         let _ = proxy.send_event(());
     })?;
+    let now = Instant::now();
     let mut state = WindowApp {
         app,
         gpu: None,
         control,
         weather,
         export,
-        last_export_check: Instant::now() - Duration::from_secs(120),
+        last_export_check: now - Duration::from_secs(120),
+        stats: Stats::new(now),
+        show_stats,
+        last_title_update: now - Duration::from_secs(1),
     };
-    event_loop.run_app(&mut state).map_err(|e| format!("event loop: {e}"))
+    let res = event_loop.run_app(&mut state).map_err(|e| format!("event loop: {e}"));
+    if state.show_stats {
+        println!("{}", state.stats.summary(Instant::now()));
+    }
+    res
 }

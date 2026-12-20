@@ -6,8 +6,72 @@ use lbm_core::{
     schedule::next_change,
     Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
 };
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub struct Stats {
+    pub started: Instant,
+    pub frames_drawn: u64,
+    pub frames_skipped: u64,
+    pub wakeups: u64,
+    recent: VecDeque<(Instant, Duration)>,
+}
+
+impl Stats {
+    pub fn new(now: Instant) -> Self {
+        Stats {
+            started: now,
+            frames_drawn: 0,
+            frames_skipped: 0,
+            wakeups: 0,
+            recent: VecDeque::with_capacity(128),
+        }
+    }
+
+    pub fn record_draw(&mut self, now: Instant, frame_dur: Duration) {
+        self.frames_drawn += 1;
+        self.recent.push_back((now, frame_dur));
+        let cutoff = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        while self.recent.front().is_some_and(|(t, _)| *t < cutoff) {
+            self.recent.pop_front();
+        }
+    }
+
+    pub fn fps_and_ms(&self) -> (f64, f64) {
+        if self.recent.is_empty() {
+            return (0.0, 0.0);
+        }
+        let fps = if self.recent.len() >= 2 {
+            let span = self
+                .recent
+                .back()
+                .unwrap()
+                .0
+                .duration_since(self.recent.front().unwrap().0)
+                .as_secs_f64();
+            if span > 0.001 {
+                (self.recent.len() - 1) as f64 / span
+            } else {
+                self.recent.len() as f64
+            }
+        } else {
+            1.0
+        };
+        let avg_ms = self.recent.iter().map(|(_, d)| d.as_secs_f64() * 1000.0).sum::<f64>()
+            / self.recent.len() as f64;
+        (fps, avg_ms)
+    }
+
+    pub fn summary(&self, now: Instant) -> String {
+        let elapsed = now.duration_since(self.started).as_secs_f64().max(0.001);
+        let wps = self.wakeups as f64 / elapsed;
+        format!(
+            "stats: drawn={} skipped={} wakeups_per_sec={wps:.2} elapsed={elapsed:.2}s",
+            self.frames_drawn, self.frames_skipped
+        )
+    }
+}
 
 pub struct App {
     pub scene: Scene,

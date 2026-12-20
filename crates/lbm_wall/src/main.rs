@@ -17,7 +17,7 @@ use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
 ";
 
@@ -69,6 +69,7 @@ fn run() -> Result<(), String> {
     }
 
     let mut use_window = false;
+    let mut show_stats = false;
     let mut config_path = Config::default_path();
     let mut socket_path = default_socket_path();
     let mut time_override = None;
@@ -84,6 +85,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--window" => use_window = true,
+            "--stats" => show_stats = true,
             "--nearest" => smooth = false,
             "--contain" => contain = true,
             "--config" => {
@@ -142,7 +144,7 @@ fn run() -> Result<(), String> {
     );
 
     if use_window {
-        window::run(app, socket_path, weather_worker, export_worker)
+        window::run(app, socket_path, weather_worker, export_worker, show_stats)
     } else {
         layer::run(app, socket_path, weather_worker, export_worker)
     }
