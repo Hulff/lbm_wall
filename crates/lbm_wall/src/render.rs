@@ -1,7 +1,7 @@
 //! Surface-agnostic wgpu renderer for palette-indexed Living Worlds scenes.
 
 use bytemuck::{Pod, Zeroable};
-use lbm_core::{Grade, Scene};
+use lbm_core::{FillMode, FilterMode, FramingRect, Grade, Scene};
 use wgpu::util::DeviceExt;
 
 #[repr(C)]
@@ -9,8 +9,9 @@ use wgpu::util::DeviceExt;
 struct Uniforms {
     scene_size: [f32; 2],
     out_size: [f32; 2],
-    // x = sat, y = bri, z = smooth_upscale, w = contain
-    grade_sat_bri_mode_aspect: [f32; 4],
+    dst_rect: [f32; 4],
+    // x = sat, y = bri, z = filter (0 nearest, 1 sharp-bilinear, 2 smooth), w = fill (0 black, 1 blur)
+    grade_sat_bri_filter_fill: [f32; 4],
     grade_tint: [f32; 4],
 }
 
@@ -110,7 +111,8 @@ impl Renderer {
         let uniform = Uniforms {
             scene_size: [scene.width as f32, scene.height as f32],
             out_size: [scene.width as f32, scene.height as f32],
-            grade_sat_bri_mode_aspect: [1.0, 1.0, 1.0, 0.0],
+            dst_rect: [0.0, 0.0, scene.width as f32, scene.height as f32],
+            grade_sat_bri_filter_fill: [1.0, 1.0, 0.0, 0.0],
             grade_tint: [1.0, 1.0, 1.0, 0.0],
         };
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -203,21 +205,27 @@ impl Renderer {
     pub fn render_to_view(
         &self,
         view: &wgpu::TextureView,
-        out_w: u32,
-        out_h: u32,
+        out_size: (u32, u32),
+        framing: &FramingRect,
         grade: &Grade,
-        smooth: bool,
-        contain: bool,
+        filter: FilterMode,
+        fill: FillMode,
     ) {
+        let (out_w, out_h) = out_size;
+        let filter_val = match filter {
+            FilterMode::Nearest => 0.0,
+            FilterMode::SharpBilinear => 1.0,
+            FilterMode::Smooth => 2.0,
+        };
+        let fill_val = match fill {
+            FillMode::Black => 0.0,
+            FillMode::Blur => 1.0,
+        };
         let uniform = Uniforms {
             scene_size: [self.scene_w as f32, self.scene_h as f32],
             out_size: [out_w.max(1) as f32, out_h.max(1) as f32],
-            grade_sat_bri_mode_aspect: [
-                grade.saturation,
-                grade.brightness,
-                if smooth { 1.0 } else { 0.0 },
-                if contain { 1.0 } else { 0.0 },
-            ],
+            dst_rect: [framing.dst_x, framing.dst_y, framing.dst_w, framing.dst_h],
+            grade_sat_bri_filter_fill: [grade.saturation, grade.brightness, filter_val, fill_val],
             grade_tint: [grade.tint[0], grade.tint[1], grade.tint[2], 0.0],
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
@@ -366,7 +374,23 @@ pub fn render_offscreen(
 
     let renderer = Renderer::new(device.clone(), queue.clone(), format, scene);
     renderer.upload_palette(palette);
-    renderer.render_to_view(&view, w, h, grade, smooth, false);
+    let framing = lbm_core::compute_framing(
+        scene.width as u32,
+        scene.height as u32,
+        w,
+        h,
+        lbm_core::ScaleMode::Cover,
+        0.5,
+        0.5,
+    );
+    renderer.render_to_view(
+        &view,
+        (w, h),
+        &framing,
+        grade,
+        if smooth { FilterMode::Smooth } else { FilterMode::Nearest },
+        FillMode::Black,
+    );
 
     let bpr_unpadded = w * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;

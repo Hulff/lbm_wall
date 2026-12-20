@@ -30,7 +30,14 @@ use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_output, wl_surface},
-    Connection, Proxy, QueueHandle,
+    Connection, Dispatch, Proxy, QueueHandle,
+};
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 struct LayerApp {
@@ -55,13 +62,28 @@ struct LayerApp {
     logical_w: u32,
     logical_h: u32,
     scale_factor: i32,
+    fractional_scale_120: Option<u32>,
+    viewport: Option<WpViewport>,
+    _fractional_scale: Option<WpFractionalScaleV1>,
     exit: bool,
 }
 
 impl LayerApp {
     fn reconfigure(&mut self) {
-        let pw = self.logical_w.saturating_mul(self.scale_factor.max(1) as u32);
-        let ph = self.logical_h.saturating_mul(self.scale_factor.max(1) as u32);
+        let (pw, ph) = if let (Some(_), Some(fs)) = (&self.viewport, self.fractional_scale_120) {
+            (
+                (self.logical_w.saturating_mul(fs) + 60) / 120,
+                (self.logical_h.saturating_mul(fs) + 60) / 120,
+            )
+        } else {
+            let s = self.scale_factor.max(1) as u32;
+            (self.logical_w.saturating_mul(s), self.logical_h.saturating_mul(s))
+        };
+        if let Some(vp) = &self.viewport {
+            if self.logical_w > 0 && self.logical_h > 0 {
+                vp.set_destination(self.logical_w as i32, self.logical_h as i32);
+            }
+        }
         self.config.width = pw;
         self.config.height = ph;
         if pw > 0 && ph > 0 {
@@ -123,6 +145,7 @@ impl LayerApp {
 
         let (pal, grade) = self.app.current_palette_and_grade();
         if self.app.frame_if_changed(&pal, &grade) {
+            let framing = self.app.framing(self.config.width, self.config.height);
             self.renderer.upload_palette(&pal);
 
             // Request the Wayland frame callback before presenting so the compositor
@@ -139,11 +162,11 @@ impl LayerApp {
                         let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                         self.renderer.render_to_view(
                             &view,
-                            self.config.width,
-                            self.config.height,
+                            (self.config.width, self.config.height),
+                            &framing,
                             &grade,
-                            self.app.smooth_upscale,
-                            self.app.contain,
+                            self.app.filter,
+                            self.app.fill,
                         );
                         self.renderer.queue().present(tex);
                         self.app.frames += 1;
@@ -153,11 +176,11 @@ impl LayerApp {
                         let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                         self.renderer.render_to_view(
                             &view,
-                            self.config.width,
-                            self.config.height,
+                            (self.config.width, self.config.height),
+                            &framing,
                             &grade,
-                            self.app.smooth_upscale,
-                            self.app.contain,
+                            self.app.filter,
+                            self.app.fill,
                         );
                         self.renderer.queue().present(tex);
                         self.app.frames += 1;
@@ -233,7 +256,9 @@ impl CompositorHandler for LayerApp {
         new_factor: i32,
     ) {
         self.scale_factor = new_factor.max(1);
-        self.layer.wl_surface().set_buffer_scale(self.scale_factor);
+        if self.viewport.is_none() {
+            self.layer.wl_surface().set_buffer_scale(self.scale_factor);
+        }
         self.reconfigure();
         self.draw_due = true;
     }
@@ -334,6 +359,60 @@ delegate_output!(LayerApp);
 delegate_layer!(LayerApp);
 delegate_registry!(LayerApp);
 
+impl Dispatch<WpViewporter, ()> for LayerApp {
+    fn event(
+        _: &mut Self,
+        _: &WpViewporter,
+        _: <WpViewporter as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpViewport, ()> for LayerApp {
+    fn event(
+        _: &mut Self,
+        _: &WpViewport,
+        _: <WpViewport as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpFractionalScaleManagerV1, ()> for LayerApp {
+    fn event(
+        _: &mut Self,
+        _: &WpFractionalScaleManagerV1,
+        _: <WpFractionalScaleManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for LayerApp {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.fractional_scale_120 = Some(scale.max(1));
+            state.reconfigure();
+            state.draw_due = true;
+            state.maybe_draw(qh);
+        }
+    }
+}
+
 pub fn run(
     app: App,
     socket_path: PathBuf,
@@ -359,6 +438,19 @@ pub fn run(
     let region = Region::new(&compositor).map_err(|e| format!("wl_region: {e}"))?;
     layer.wl_surface().set_input_region(Some(region.wl_region()));
     layer.commit();
+
+    let viewport = globals
+        .bind::<WpViewporter, _, _>(&qh, 1..=1, ())
+        .ok()
+        .map(|vp| vp.get_viewport(layer.wl_surface(), &qh, ()));
+    let fractional_scale = if viewport.is_some() {
+        globals
+            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
+            .ok()
+            .map(|m| m.get_fractional_scale(layer.wl_surface(), &qh, ()))
+    } else {
+        None
+    };
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let raw_display_handle = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
@@ -444,6 +536,9 @@ pub fn run(
         logical_w: 0,
         logical_h: 0,
         scale_factor: 1,
+        fractional_scale_120: None,
+        viewport,
+        _fractional_scale: fractional_scale,
         exit: false,
     };
 

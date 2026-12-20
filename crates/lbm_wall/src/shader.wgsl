@@ -1,8 +1,10 @@
 struct Uniforms {
     scene_size: vec2<f32>,
     out_size: vec2<f32>,
-    // x = saturation, y = brightness, z = smooth_upscale (0 nearest, 1 bilinear colors), w = aspect_mode (0 cover, 1 contain)
-    grade_sat_bri_mode_aspect: vec4<f32>,
+    // x = dst_x, y = dst_y, z = dst_w, w = dst_h (in output pixels)
+    dst_rect: vec4<f32>,
+    // x = saturation, y = brightness, z = filter (0 nearest, 1 sharp-bilinear, 2 smooth), w = fill (0 black, 1 blur)
+    grade_sat_bri_filter_fill: vec4<f32>,
     // xyz = tint, w = unused
     grade_tint: vec4<f32>,
 };
@@ -39,8 +41,8 @@ fn sample_idx(p: vec2<i32>) -> vec3<f32> {
 }
 
 fn apply_grade(c_in: vec3<f32>) -> vec3<f32> {
-    let sat = u.grade_sat_bri_mode_aspect.x;
-    let bri = u.grade_sat_bri_mode_aspect.y;
+    let sat = u.grade_sat_bri_filter_fill.x;
+    let bri = u.grade_sat_bri_filter_fill.y;
     let tint = u.grade_tint.xyz;
     let luma = dot(c_in, vec3<f32>(0.299, 0.587, 0.114));
     let c = (vec3<f32>(luma) + (c_in - vec3<f32>(luma)) * sat) * tint * bri;
@@ -49,33 +51,15 @@ fn apply_grade(c_in: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let scene_aspect = u.scene_size.x / max(u.scene_size.y, 1.0);
-    let out_aspect = u.out_size.x / max(u.out_size.y, 1.0);
-    let contain = u.grade_sat_bri_mode_aspect.w > 0.5;
-
-    var scale = vec2<f32>(1.0, 1.0);
-    if contain {
-        if out_aspect > scene_aspect {
-            scale.x = out_aspect / scene_aspect;
-        } else {
-            scale.y = scene_aspect / out_aspect;
-        }
-    } else {
-        // cover: fill and crop
-        if out_aspect > scene_aspect {
-            scale.y = scene_aspect / out_aspect;
-        } else {
-            scale.x = out_aspect / scene_aspect;
-        }
-    }
-
-    let uv = (in.uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+    let px = in.uv * u.out_size;
+    let uv = (px - u.dst_rect.xy) / max(u.dst_rect.zw, vec2<f32>(1.0));
     if uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
 
     var rgb: vec3<f32>;
-    if u.grade_sat_bri_mode_aspect.z > 0.5 {
+    let filter_mode = u.grade_sat_bri_filter_fill.z;
+    if filter_mode > 0.5 {
         // Smooth upscale: look up 4 neighboring palette colors and blend RGB, never indices.
         let f = uv * u.scene_size - vec2<f32>(0.5);
         let p0 = vec2<i32>(floor(f));

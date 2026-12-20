@@ -182,13 +182,15 @@ fn run() -> Result<(), String> {
     }
 
     let cfg = Config::load(&config_path)?;
-    let _scale_mode = scale_mode_opt.unwrap_or(cfg.render.scale_mode);
-    let _offset_x = offset_x_opt.unwrap_or(cfg.render.offset_x);
-    let _offset_y = offset_y_opt.unwrap_or(cfg.render.offset_y);
-    let filter = filter_opt.unwrap_or(cfg.render.filter);
-    let _fill = fill_opt.unwrap_or(cfg.render.fill);
-    let smooth = smooth_opt.unwrap_or(filter != FilterMode::Nearest);
-    let contain = contain_opt.unwrap_or(_scale_mode != ScaleMode::Cover);
+    let scale_mode = scale_mode_opt
+        .or_else(|| contain_opt.map(|c| if c { ScaleMode::Fit } else { ScaleMode::Cover }))
+        .unwrap_or(cfg.render.scale_mode);
+    let offset_x = offset_x_opt.unwrap_or(cfg.render.offset_x);
+    let offset_y = offset_y_opt.unwrap_or(cfg.render.offset_y);
+    let filter = filter_opt
+        .or_else(|| smooth_opt.map(|s| if s { FilterMode::Smooth } else { FilterMode::Nearest }))
+        .unwrap_or(cfg.render.filter);
+    let fill = fill_opt.unwrap_or(cfg.render.fill);
     let scene_path = scene_arg
         .or_else(|| cfg.scene.as_deref().map(lbm_services::config::expand))
         .ok_or("no scene bundle given (pass BUNDLE_DIR or set scene in config.toml)")?;
@@ -215,9 +217,12 @@ fn run() -> Result<(), String> {
         initial_weather,
         time_override,
         weather_override,
-        smooth,
+        scale_mode,
+        offset_x,
+        offset_y,
+        filter,
+        fill,
         cfg.render.smooth_cycle,
-        contain,
         max_fps,
         cfg.render.fps,
     );

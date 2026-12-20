@@ -4,7 +4,7 @@ use crate::app::{App, Stats};
 use crate::control::ControlServer;
 use crate::render::{pick_surface_format, Renderer};
 use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
-use lbm_core::Weather;
+use lbm_core::{FilterMode, ScaleMode, Weather};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -62,9 +62,19 @@ impl WindowApp {
         } else {
             String::new()
         };
+        let sm = match self.app.scale_mode {
+            ScaleMode::Cover => format!("cover({:.2})", self.app.offset_y),
+            ScaleMode::Fit => "fit".into(),
+            ScaleMode::Integer => "int".into(),
+        };
+        let filt = match self.app.filter {
+            FilterMode::Nearest => "nearest",
+            FilterMode::SharpBilinear => "sharp",
+            FilterMode::Smooth => "smooth",
+        };
         let paused = if self.app.paused { " | PAUSED" } else { "" };
         let title = format!(
-            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
+            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {sm} {filt} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
         );
         gpu.window.set_title(&title);
     }
@@ -101,6 +111,7 @@ impl WindowApp {
 
         let (pal, grade) = self.app.current_palette_and_grade();
         if self.app.frame_if_changed(&pal, &grade) {
+            let framing = self.app.framing(gpu.config.width, gpu.config.height);
             gpu.renderer.upload_palette(&pal);
 
             match gpu.surface.get_current_texture() {
@@ -108,11 +119,11 @@ impl WindowApp {
                     let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                     gpu.renderer.render_to_view(
                         &view,
-                        gpu.config.width,
-                        gpu.config.height,
+                        (gpu.config.width, gpu.config.height),
+                        &framing,
                         &grade,
-                        self.app.smooth_upscale,
-                        self.app.contain,
+                        self.app.filter,
+                        self.app.fill,
                     );
                     gpu.renderer.queue().present(tex);
                     self.app.frames += 1;
@@ -122,11 +133,11 @@ impl WindowApp {
                     let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                     gpu.renderer.render_to_view(
                         &view,
-                        gpu.config.width,
-                        gpu.config.height,
+                        (gpu.config.width, gpu.config.height),
+                        &framing,
                         &grade,
-                        self.app.smooth_upscale,
-                        self.app.contain,
+                        self.app.filter,
+                        self.app.fill,
                     );
                     gpu.renderer.queue().present(tex);
                     self.app.frames += 1;
@@ -318,6 +329,10 @@ impl ApplicationHandler<()> for WindowApp {
                     Key::Named(NamedKey::ArrowLeft) => self.app.step_time(-step),
                     Key::Named(NamedKey::ArrowUp) => self.app.warp_up(),
                     Key::Named(NamedKey::ArrowDown) => self.app.warp_down(),
+                    Key::Named(NamedKey::PageUp) => self.app.step_offset_y(-0.05),
+                    Key::Named(NamedKey::PageDown) => self.app.step_offset_y(0.05),
+                    Key::Named(NamedKey::Home) => self.app.step_offset_x(-0.05),
+                    Key::Named(NamedKey::End) => self.app.step_offset_x(0.05),
                     Key::Character(c) if c.eq_ignore_ascii_case("q") => {
                         event_loop.exit();
                         return;
@@ -336,8 +351,21 @@ impl ApplicationHandler<()> for WindowApp {
                     Key::Character(c) if c == "0" => self.app.weather_override = None,
                     Key::Character(c) if c == "[" => self.app.speed_down(),
                     Key::Character(c) if c == "]" => self.app.speed_up(),
+                    Key::Character(c) if c.eq_ignore_ascii_case("m") => {
+                        self.app.scale_mode = match self.app.scale_mode {
+                            ScaleMode::Cover => ScaleMode::Fit,
+                            ScaleMode::Fit => ScaleMode::Integer,
+                            ScaleMode::Integer => ScaleMode::Cover,
+                        };
+                        self.app.invalidate_frame();
+                    }
                     Key::Character(c) if c.eq_ignore_ascii_case("n") => {
-                        self.app.smooth_upscale = !self.app.smooth_upscale;
+                        self.app.filter = match self.app.filter {
+                            FilterMode::Nearest => FilterMode::SharpBilinear,
+                            FilterMode::SharpBilinear => FilterMode::Smooth,
+                            FilterMode::Smooth => FilterMode::Nearest,
+                        };
+                        self.app.invalidate_frame();
                     }
                     Key::Character(c) if c.eq_ignore_ascii_case("b") => {
                         self.app.smooth_cycle = !self.app.smooth_cycle;

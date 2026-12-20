@@ -2,10 +2,12 @@
 
 use crate::control::Cmd;
 use lbm_core::{
+    compute_framing,
     crossfade::DEFAULT_FADE_SECS,
     schedule::next_change,
     time::palette_pair,
-    Colors, Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
+    Colors, FillMode, FilterMode, FramingRect, Grade, ScaleMode, Scene, Weather, WeatherState, DAY,
+    DEFAULT_BLEND_WINDOW,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -87,14 +89,17 @@ pub struct App {
     pub blend_window: f64,
     pub time_override: Option<f64>,
     pub weather_override: Option<Weather>,
-    pub smooth_upscale: bool,
+    pub scale_mode: ScaleMode,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub filter: FilterMode,
+    pub fill: FillMode,
     pub smooth_cycle: bool,
-    pub contain: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
     pub time_warp: f64,
     pub cycle_speed: f64,
-    last_frame: Option<(Colors, Grade, bool, bool)>,
+    last_frame: Option<(Colors, Grade, ScaleMode, u32, u32, FilterMode, FillMode)>,
     tz_offset_secs: i64,
 }
 
@@ -106,9 +111,12 @@ impl App {
         initial_weather: Weather,
         time_override: Option<f64>,
         weather_override: Option<Weather>,
-        smooth_upscale: bool,
+        scale_mode: ScaleMode,
+        offset_x: f32,
+        offset_y: f32,
+        filter: FilterMode,
+        fill: FillMode,
         smooth_cycle: bool,
-        contain: bool,
         max_fps: Option<u32>,
         smooth_fps: u32,
     ) -> Self {
@@ -129,9 +137,12 @@ impl App {
             blend_window: DEFAULT_BLEND_WINDOW,
             time_override,
             weather_override,
-            smooth_upscale,
+            scale_mode,
+            offset_x: offset_x.clamp(0.0, 1.0),
+            offset_y: offset_y.clamp(0.0, 1.0),
+            filter,
+            fill,
             smooth_cycle,
-            contain,
             max_fps,
             smooth_fps: smooth_fps.max(1),
             time_warp,
@@ -244,18 +255,45 @@ impl App {
         pal.cycles.iter().any(|c| c.rate > 0 && c.high > c.low && c.low >= 0)
     }
 
+    pub fn framing(&self, out_w: u32, out_h: u32) -> FramingRect {
+        compute_framing(
+            self.scene.width as u32,
+            self.scene.height as u32,
+            out_w,
+            out_h,
+            self.scale_mode,
+            self.offset_x,
+            self.offset_y,
+        )
+    }
+
+    pub fn step_offset_y(&mut self, delta: f32) {
+        self.offset_y = (self.offset_y + delta).clamp(0.0, 1.0);
+        self.invalidate_frame();
+    }
+
+    pub fn step_offset_x(&mut self, delta: f32) {
+        self.offset_x = (self.offset_x + delta).clamp(0.0, 1.0);
+        self.invalidate_frame();
+    }
+
     /// Returns true if this frame differs from the last presented one (and records it).
     pub fn frame_if_changed(&mut self, pal: &Colors, grade: &Grade) -> bool {
-        if let Some((ref lp, ref lg, ls, lc)) = self.last_frame {
+        let ox = (self.offset_x * 10000.0).round() as u32;
+        let oy = (self.offset_y * 10000.0).round() as u32;
+        if let Some((ref lp, ref lg, sm, lox, loy, lf, lfill)) = self.last_frame {
             if *lp == *pal
                 && *lg == *grade
-                && ls == self.smooth_upscale
-                && lc == self.contain
+                && sm == self.scale_mode
+                && lox == ox
+                && loy == oy
+                && lf == self.filter
+                && lfill == self.fill
             {
                 return false;
             }
         }
-        self.last_frame = Some((*pal, *grade, self.smooth_upscale, self.contain));
+        self.last_frame = Some((*pal, *grade, self.scale_mode, ox, oy, self.filter, self.fill));
         true
     }
 
@@ -372,9 +410,12 @@ mod tests {
             Weather::Clear,
             Some(0.0),
             None,
+            ScaleMode::Cover,
+            0.5,
+            0.5,
+            FilterMode::Nearest,
+            FillMode::Blur,
             true,
-            true,
-            false,
             None,
             30,
         );
@@ -386,9 +427,12 @@ mod tests {
             Weather::Clear,
             Some(0.0),
             None,
+            ScaleMode::Cover,
+            0.5,
+            0.5,
+            FilterMode::Nearest,
+            FillMode::Blur,
             true,
-            true,
-            false,
             None,
             30,
         );
@@ -405,16 +449,19 @@ mod tests {
             Weather::Clear,
             Some(0.0),
             None,
+            ScaleMode::Cover,
+            0.5,
+            0.5,
+            FilterMode::Nearest,
+            FillMode::Blur,
             true,
-            true,
-            false,
             None,
             30,
         );
         let pal = [[10u8, 20, 30]; 256];
         assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
         assert!(!app.frame_if_changed(&pal, &Grade::IDENTITY));
-        app.smooth_upscale = false;
+        app.filter = FilterMode::Smooth;
         assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
     }
 }
