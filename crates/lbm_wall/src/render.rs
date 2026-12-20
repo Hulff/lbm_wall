@@ -119,13 +119,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
+        let pal_format = if format.is_srgb() || matches!(format, wgpu::TextureFormat::Rgba16Float) {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         let pal_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lbm_palette"),
             size: wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: pal_format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -306,16 +311,22 @@ fn make_bind_group(
     })
 }
 
-/// Pick a non-sRGB surface format when available so shader output matches palette RGB directly.
+/// Pick an 8-bit surface format in preference order; avoid picking `Rgba16Float` blindly.
 pub fn pick_surface_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
-    caps.formats
-        .iter()
-        .copied()
-        .find(|f| !f.is_srgb())
+    const PREFER: [wgpu::TextureFormat; 4] = [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ];
+    PREFER
+        .into_iter()
+        .find(|f| caps.formats.contains(f))
         .unwrap_or(caps.formats[0])
 }
 
 /// Render offscreen to tightly packed RGB bytes. Returns `None` if no GPU adapter is available.
+#[cfg(test)]
 pub fn render_offscreen(
     scene: &Scene,
     palette: &[[u8; 3]],
@@ -323,6 +334,7 @@ pub fn render_offscreen(
     w: u32,
     h: u32,
     smooth: bool,
+    srgb_target: bool,
 ) -> Option<Vec<u8>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -335,7 +347,11 @@ pub fn render_offscreen(
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
 
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let format = if srgb_target {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    };
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("offscreen"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -415,15 +431,80 @@ mod tests {
     }
 
     #[test]
+    fn pick_surface_format_avoids_fp16() {
+        let caps = |formats: Vec<wgpu::TextureFormat>| wgpu::SurfaceCapabilities {
+            formats,
+            present_modes: vec![],
+            alpha_modes: vec![],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
+        };
+        assert_eq!(
+            pick_surface_format(&caps(vec![
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::TextureFormat::Bgra8Unorm,
+            ])),
+            wgpu::TextureFormat::Bgra8Unorm
+        );
+        assert_eq!(
+            pick_surface_format(&caps(vec![
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            ])),
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+    }
+
+    #[test]
     fn offscreen_matches_cpu_palette() {
         let Some(scene) = load_may() else {
             eprintln!("skipped: bundles/may missing");
             return;
         };
         let pal = scene.palette_at(43200.0, 0.0, lbm_core::DEFAULT_BLEND_WINDOW);
-        let Some(gpu) =
-            render_offscreen(&scene, &pal, &Grade::IDENTITY, scene.width as u32, scene.height as u32, false)
-        else {
+        let Some(gpu) = render_offscreen(
+            &scene,
+            &pal,
+            &Grade::IDENTITY,
+            scene.width as u32,
+            scene.height as u32,
+            false,
+            false,
+        ) else {
+            eprintln!("skipped: no GPU adapter in this environment");
+            return;
+        };
+        for (i, &idx) in scene.indices.iter().enumerate() {
+            let want = pal[idx as usize];
+            let got = [gpu[i * 3], gpu[i * 3 + 1], gpu[i * 3 + 2]];
+            for c in 0..3 {
+                assert!(
+                    (want[c] as i32 - got[c] as i32).abs() <= 1,
+                    "px {i} ch {c}: want {} got {}",
+                    want[c],
+                    got[c]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offscreen_srgb_target_matches_cpu_palette() {
+        let Some(scene) = load_may() else {
+            eprintln!("skipped: bundles/may missing");
+            return;
+        };
+        let pal = scene.palette_at(23.0 * 3600.0 + 39.0 * 60.0, 0.0, lbm_core::DEFAULT_BLEND_WINDOW);
+        let Some(gpu) = render_offscreen(
+            &scene,
+            &pal,
+            &Grade::IDENTITY,
+            scene.width as u32,
+            scene.height as u32,
+            false,
+            true,
+        ) else {
             eprintln!("skipped: no GPU adapter in this environment");
             return;
         };
@@ -449,7 +530,7 @@ mod tests {
         };
         let pal = scene.palette_at(43200.0, 0.0, lbm_core::DEFAULT_BLEND_WINDOW);
         let gray = Grade { saturation: 0.0, ..Grade::IDENTITY };
-        let Some(gpu) = render_offscreen(&scene, &pal, &gray, 64, 48, false) else {
+        let Some(gpu) = render_offscreen(&scene, &pal, &gray, 64, 48, false, false) else {
             eprintln!("skipped: no GPU adapter in this environment");
             return;
         };
