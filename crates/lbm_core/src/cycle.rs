@@ -19,8 +19,8 @@ pub fn cycle_offset(rate: i64, flags: i64, size: usize, t: f64) -> usize {
 }
 
 /// Rotate each cycle range discretely. Out-of-range or empty cycles are ignored.
-pub fn apply_cycles(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]> {
-    let mut cur = colors.to_vec();
+pub fn apply_cycles(colors: &[[u8; 3]; 256], cycles: &[Cycle], t: f64) -> [[u8; 3]; 256] {
+    let mut cur = *colors;
     for c in cycles {
         if c.rate <= 0 || c.high <= c.low || c.low < 0 || c.high as usize >= colors.len() {
             continue;
@@ -36,8 +36,8 @@ pub fn apply_cycles(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]
 }
 
 /// Rotate each cycle range with fractional blending (`blendShift`) between consecutive steps.
-pub fn apply_cycles_smooth(colors: &[[u8; 3]], cycles: &[Cycle], t: f64) -> Vec<[u8; 3]> {
-    let mut cur = colors.to_vec();
+pub fn apply_cycles_smooth(colors: &[[u8; 3]; 256], cycles: &[Cycle], t: f64) -> [[u8; 3]; 256] {
+    let mut cur = *colors;
     for c in cycles {
         if c.rate <= 0 || c.high <= c.low || c.low < 0 || c.high as usize >= colors.len() {
             continue;
@@ -73,35 +73,39 @@ mod tests {
     fn cyc(rate: i64, flags: i64, low: i64, high: i64) -> Cycle {
         Cycle { rate, flags, low, high }
     }
-    fn ramp(n: usize) -> Vec<[u8; 3]> {
-        (0..n).map(|i| [i as u8, 0, 0]).collect()
+    fn ramp() -> [[u8; 3]; 256] {
+        let mut c = [[0u8; 3]; 256];
+        for (i, slot) in c.iter_mut().enumerate() {
+            *slot = [i as u8, 0, 0];
+        }
+        c
     }
 
     #[test]
     fn rate_zero_is_noop() {
-        let c = ramp(8);
+        let c = ramp();
         assert_eq!(apply_cycles(&c, &[cyc(0, 0, 0, 7)], 100.0), c);
     }
     #[test]
     fn empty_range_is_noop() {
-        let c = ramp(8);
+        let c = ramp();
         assert_eq!(apply_cycles(&c, &[cyc(280, 0, 3, 3), cyc(280, 0, 5, 2)], 10.0), c);
     }
     #[test]
     fn out_of_range_is_noop() {
-        let c = ramp(8);
-        assert_eq!(apply_cycles(&c, &[cyc(280, 0, 0, 20)], 10.0), c);
+        let c = ramp();
+        assert_eq!(apply_cycles(&c, &[cyc(280, 0, 0, 260)], 10.0), c);
     }
     #[test]
     fn forward_one_step_per_second_at_rate_280() {
-        let out = apply_cycles(&ramp(8), &[cyc(280, 0, 0, 3)], 1.0);
+        let out = apply_cycles(&ramp(), &[cyc(280, 0, 0, 3)], 1.0);
         assert_eq!(out[1][0], 0);
         assert_eq!(out[0][0], 3);
         assert_eq!(out[4][0], 4); // outside range untouched
     }
     #[test]
     fn reverse_flag() {
-        let out = apply_cycles(&ramp(8), &[cyc(280, 2, 0, 3)], 1.0);
+        let out = apply_cycles(&ramp(), &[cyc(280, 2, 0, 3)], 1.0);
         assert_eq!(out[0][0], 1);
         assert_eq!(out[3][0], 0);
     }
@@ -122,7 +126,7 @@ mod tests {
     }
     #[test]
     fn smooth_at_zero_frac_matches_discrete() {
-        let c = ramp(8);
+        let c = ramp();
         for flags in [0, 2] {
             for t in [0.0, 1.0, 2.0, 3.0] {
                 assert_eq!(
@@ -134,7 +138,7 @@ mod tests {
     }
     #[test]
     fn smooth_at_half_frac_averages_neighbors() {
-        let mut c = vec![[0u8; 3]; 8];
+        let mut c = [[0u8; 3]; 256];
         c[0] = [0, 0, 0];
         c[1] = [100, 0, 0];
         c[2] = [200, 0, 0];
@@ -148,7 +152,7 @@ mod tests {
     }
     #[test]
     fn smooth_reverse_and_wrap_around() {
-        let mut c = vec![[0u8; 3]; 6];
+        let mut c = [[0u8; 3]; 256];
         c[2] = [0, 0, 0];
         c[3] = [100, 0, 0];
         c[4] = [200, 0, 0];

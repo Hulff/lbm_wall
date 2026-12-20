@@ -5,7 +5,7 @@ use lbm_core::{
     crossfade::DEFAULT_FADE_SECS,
     schedule::next_change,
     time::palette_pair,
-    Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
+    Colors, Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -92,7 +92,7 @@ pub struct App {
     pub contain: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
-    last_frame: Option<(Vec<[u8; 3]>, Grade, bool, bool)>,
+    last_frame: Option<(Colors, Grade, bool, bool)>,
     tz_offset_secs: i64,
 }
 
@@ -161,7 +161,7 @@ impl App {
         }
     }
 
-    pub fn current_palette_and_grade(&self) -> (Vec<[u8; 3]>, Grade) {
+    pub fn current_palette_and_grade(&self) -> (Colors, Grade) {
         let pal = self.scene.palette_at_mode(
             self.secs_of_day(),
             self.anim_t,
@@ -205,9 +205,9 @@ impl App {
     }
 
     /// Returns true if this frame differs from the last presented one (and records it).
-    pub fn frame_if_changed(&mut self, pal: &[[u8; 3]], grade: &Grade) -> bool {
+    pub fn frame_if_changed(&mut self, pal: &Colors, grade: &Grade) -> bool {
         if let Some((ref lp, ref lg, ls, lc)) = self.last_frame {
-            if lp.as_slice() == pal
+            if *lp == *pal
                 && *lg == *grade
                 && ls == self.smooth_upscale
                 && lc == self.contain
@@ -215,7 +215,7 @@ impl App {
                 return false;
             }
         }
-        self.last_frame = Some((pal.to_vec(), *grade, self.smooth_upscale, self.contain));
+        self.last_frame = Some((*pal, *grade, self.smooth_upscale, self.contain));
         true
     }
 
@@ -310,7 +310,7 @@ mod tests {
 
     fn dummy_scene(cycles: Vec<lbm_core::Cycle>) -> Scene {
         use lbm_core::{bundle::Palette, GradeSet};
-        let pal = Palette { name: "base".into(), colors: vec![[1, 2, 3]; 256], cycles };
+        let pal = Palette { name: "base".into(), colors: [[1, 2, 3]; 256], cycles };
         let g = Grade::IDENTITY;
         Scene {
             name: "t".into(),
@@ -371,7 +371,7 @@ mod tests {
             None,
             30,
         );
-        let pal = vec![[10u8, 20, 30]; 256];
+        let pal = [[10u8, 20, 30]; 256];
         assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
         assert!(!app.frame_if_changed(&pal, &Grade::IDENTITY));
         app.smooth_upscale = false;

@@ -29,11 +29,10 @@ fn main() {
         state.set_target(w, secs as f64);
         let grade = state.grade_at(secs as f64);
         // Stable frame: no cycle offset (t = 0), so cycling never triggers an export.
-        let pal: Vec<[u8; 3]> = scene
-            .palette_at(secs as f64, 0.0, DEFAULT_BLEND_WINDOW)
-            .iter()
-            .map(|&c| grade.apply(c))
-            .collect();
+        let mut pal = scene.palette_at(secs as f64, 0.0, DEFAULT_BLEND_WINDOW);
+        for c in &mut pal {
+            *c = grade.apply(*c);
+        }
         let dom = dominant_colors(&pal, &scene.hist, 8);
         let labs: Vec<_> = dom.iter().map(|d| d.lab).collect();
         let bucket = Bucket { time: time_bucket(secs as f64), weather: w };

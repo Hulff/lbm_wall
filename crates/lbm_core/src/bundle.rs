@@ -15,7 +15,7 @@ pub struct Cycle {
 #[derive(Debug, Clone)]
 pub struct Palette {
     pub name: String,
-    pub colors: Vec<[u8; 3]>, // always 256
+    pub colors: [[u8; 3]; 256],
     pub cycles: Vec<Cycle>,
 }
 
@@ -99,10 +99,10 @@ impl Scene {
                 .palettes
                 .get(name)
                 .ok_or_else(|| BundleError::Format(format!("palette {name} missing")))?;
-            let colors = raw[i * 768..(i + 1) * 768]
-                .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
-                .collect();
+            let mut colors = [[0u8; 3]; 256];
+            for (dst, src) in colors.iter_mut().zip(raw[i * 768..(i + 1) * 768].as_chunks::<3>().0) {
+                *dst = *src;
+            }
             palettes.push(Palette { name: name.clone(), colors, cycles: pm.cycles.clone() });
         }
         let mut timeline = Vec::new();

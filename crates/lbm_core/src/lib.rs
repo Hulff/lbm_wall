@@ -19,8 +19,8 @@ pub use weather::{from_wmo, Weather, WeatherSource};
 /// Default window (seconds) before a timeline entry in which palettes blend.
 pub const DEFAULT_BLEND_WINDOW: f64 = 600.0;
 
-/// 256-entry RGB palette.
-pub type Colors = Vec<[u8; 3]>;
+/// 256-entry RGB palette (stack-allocated, zero heap allocations per frame).
+pub type Colors = [[u8; 3]; 256];
 
 impl Scene {
     /// Final 256-color palette at time-of-day `secs` and animation time `t`
@@ -36,21 +36,15 @@ impl Scene {
         let (colors, cycles) = if pair.blend > 0.0 {
             let pb = &self.palettes[pair.b];
             let f = pair.blend;
-            let mixed: Colors = pa
-                .colors
-                .iter()
-                .zip(&pb.colors)
-                .map(|(x, y)| {
-                    let mut o = [0u8; 3];
-                    for c in 0..3 {
-                        o[c] = (x[c] as f64 * (1.0 - f) + y[c] as f64 * f).round_ties_even() as u8;
-                    }
-                    o
-                })
-                .collect();
+            let mut mixed = [[0u8; 3]; 256];
+            for (dst, (x, y)) in mixed.iter_mut().zip(pa.colors.iter().zip(&pb.colors)) {
+                for c in 0..3 {
+                    dst[c] = (x[c] as f64 * (1.0 - f) + y[c] as f64 * f).round_ties_even() as u8;
+                }
+            }
             (mixed, if f >= 0.5 { &pb.cycles } else { &pa.cycles })
         } else {
-            (pa.colors.clone(), &pa.cycles)
+            (pa.colors, &pa.cycles)
         };
         if smooth_cycle {
             cycle::apply_cycles_smooth(&colors, cycles, t)

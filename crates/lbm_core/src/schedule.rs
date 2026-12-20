@@ -65,7 +65,7 @@ mod tests {
         Cycle { rate, flags: 0, low: 0, high: 3 }
     }
     fn scene(cycles: Vec<Cycle>, timeline: Vec<(i64, usize)>) -> Scene {
-        let pal = |n: &str, c: Vec<Cycle>| Palette { name: n.into(), colors: vec![[0; 3]; 256], cycles: c };
+        let pal = |n: &str, c: Vec<Cycle>| Palette { name: n.into(), colors: [[0; 3]; 256], cycles: c };
         let g = Grade::IDENTITY;
         Scene {
             name: "t".into(),

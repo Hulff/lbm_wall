@@ -1,7 +1,7 @@
 //! Background threads for weather polling and theme export.
 //! Neither ever blocks the render loop.
 
-use lbm_core::{Grade, Scene, Weather, WeatherSource, DEFAULT_BLEND_WINDOW};
+use lbm_core::{Colors, Grade, Scene, Weather, WeatherSource, DEFAULT_BLEND_WINDOW};
 use lbm_services::config::{expand, ExportCfg};
 use lbm_services::export::{export, HOOK_TIMEOUT};
 use lbm_services::extract::dominant_colors;
@@ -71,18 +71,17 @@ pub struct ExportRequest {
     pub indices: Arc<[u8]>,
     pub hist: Arc<[u32]>,
     /// Stable (unrotated) palette at t = 0 with weather grade applied.
-    pub stable_palette: Vec<[u8; 3]>,
+    pub stable_palette: Colors,
     pub secs: f64,
     pub weather: Weather,
 }
 
 impl ExportRequest {
     pub fn from_scene(scene: &Scene, secs: f64, weather: Weather, grade: Grade) -> Self {
-        let stable_palette = scene
-            .palette_at(secs, 0.0, DEFAULT_BLEND_WINDOW)
-            .into_iter()
-            .map(|c| grade.apply(c))
-            .collect();
+        let mut stable_palette = scene.palette_at(secs, 0.0, DEFAULT_BLEND_WINDOW);
+        for c in &mut stable_palette {
+            *c = grade.apply(*c);
+        }
         ExportRequest {
             width: scene.width,
             height: scene.height,
@@ -183,13 +182,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lbm_ew_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let worker = ExportWorker::spawn_to(dir.clone(), 0.1, 600.0, None);
-        let mut pal = vec![[20u8, 40, 80]; 256];
+        let mut pal = [[20u8, 40, 80]; 256];
         pal[1] = [200, 100, 50];
         let mut hist = vec![0u32; 256];
         hist[0] = 2;
         hist[1] = 2;
 
-        let req = |secs: f64, weather: Weather, p: Vec<[u8; 3]>| ExportRequest {
+        let req = |secs: f64, weather: Weather, p: Colors| ExportRequest {
             width: 2,
             height: 2,
             indices: Arc::from([0u8, 0, 1, 1].as_slice()),
@@ -200,7 +199,7 @@ mod tests {
         };
 
         // First call exports.
-        worker.submit(req(0.0, Weather::Clear, pal.clone()));
+        worker.submit(req(0.0, Weather::Clear, pal));
         // Too soon & same bucket: ignored.
         worker.submit(req(60.0, Weather::Rain, pal));
         drop(worker);
