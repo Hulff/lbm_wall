@@ -1,8 +1,11 @@
 //! Surface-agnostic wgpu renderer for palette-indexed Living Worlds scenes.
 
 use bytemuck::{Pod, Zeroable};
-use lbm_core::{FillMode, FilterMode, FramingRect, Grade, Scene};
+use lbm_core::{Colors, FillMode, FilterMode, FramingRect, Grade, Scene};
 use wgpu::util::DeviceExt;
+
+const BLUR_W: usize = 80;
+const BLUR_H: usize = 60;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -23,6 +26,11 @@ pub struct Renderer {
     uniform_buf: wgpu::Buffer,
     pal_tex: wgpu::Texture,
     pal_view: wgpu::TextureView,
+    blur_tex: wgpu::Texture,
+    blur_view: wgpu::TextureView,
+    blur_sampler: wgpu::Sampler,
+    blur_indices: Vec<u8>,
+    last_blur: Option<(Colors, Grade)>,
     bind_group: wgpu::BindGroup,
     scene_w: u32,
     scene_h: u32,
@@ -71,6 +79,22 @@ impl Renderer {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -138,9 +162,41 @@ impl Renderer {
         });
         let pal_view = pal_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let blur_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lbm_blur"),
+            size: wgpu::Extent3d {
+                width: BLUR_W as u32,
+                height: BLUR_H as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: pal_format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let blur_view = blur_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let blur_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lbm_blur_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let (idx_view, scene_w, scene_h) = upload_indices(&device, &queue, scene);
-        let bind_group =
-            make_bind_group(&device, &bind_group_layout, &idx_view, &pal_view, &uniform_buf);
+        let blur_indices = downsample_indices(scene);
+        let bind_group = make_bind_group(
+            &device,
+            &bind_group_layout,
+            &idx_view,
+            &pal_view,
+            &uniform_buf,
+            &blur_view,
+            &blur_sampler,
+        );
 
         Renderer {
             device,
@@ -150,6 +206,11 @@ impl Renderer {
             uniform_buf,
             pal_tex,
             pal_view,
+            blur_tex,
+            blur_view,
+            blur_sampler,
+            blur_indices,
+            last_blur: None,
             bind_group,
             scene_w,
             scene_h,
@@ -168,13 +229,60 @@ impl Renderer {
         let (idx_view, w, h) = upload_indices(&self.device, &self.queue, scene);
         self.scene_w = w;
         self.scene_h = h;
+        self.blur_indices = downsample_indices(scene);
+        self.last_blur = None;
         self.bind_group = make_bind_group(
             &self.device,
             &self.bind_group_layout,
             &idx_view,
             &self.pal_view,
             &self.uniform_buf,
+            &self.blur_view,
+            &self.blur_sampler,
         );
+    }
+
+    /// Update the low-res blurred bar background only when needed and when the palette
+    /// shifted perceptibly (ignoring small color-cycling steps).
+    pub fn maybe_update_blur(&mut self, palette: &Colors, grade: &Grade, needed: bool) {
+        if !needed {
+            return;
+        }
+        if let Some((ref lp, ref lg)) = self.last_blur {
+            let sum_diff: u64 = lp
+                .iter()
+                .zip(palette.iter())
+                .map(|(a, b)| {
+                    (a[0] as i32 - b[0] as i32).unsigned_abs() as u64
+                        + (a[1] as i32 - b[1] as i32).unsigned_abs() as u64
+                        + (a[2] as i32 - b[2] as i32).unsigned_abs() as u64
+                })
+                .sum();
+            let mean_diff = sum_diff as f32 / (256.0 * 3.0);
+            if mean_diff <= 4.0
+                && (lg.saturation - grade.saturation).abs() < 0.03
+                && (lg.brightness - grade.brightness).abs() < 0.03
+            {
+                return;
+            }
+        }
+        let rgba = build_blurred_rgba(&self.blur_indices, palette);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.blur_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((BLUR_W * 4) as u32),
+                rows_per_image: Some(BLUR_H as u32),
+            },
+            wgpu::Extent3d { width: BLUR_W as u32, height: BLUR_H as u32, depth_or_array_layers: 1 },
+        );
+        self.last_blur = Some((*palette, *grade));
     }
 
     /// Upload a 256-entry RGB palette (1 KB RGBA texture write, zero heap allocation).
@@ -292,12 +400,71 @@ fn upload_indices(
     (tex.create_view(&wgpu::TextureViewDescriptor::default()), w, h)
 }
 
+fn downsample_indices(scene: &Scene) -> Vec<u8> {
+    let mut out = Vec::with_capacity(BLUR_W * BLUR_H);
+    let (sw, sh) = (scene.width.max(1), scene.height.max(1));
+    for y in 0..BLUR_H {
+        let sy = (y * sh / BLUR_H).min(sh - 1);
+        for x in 0..BLUR_W {
+            let sx = (x * sw / BLUR_W).min(sw - 1);
+            out.push(scene.indices[sy * sw + sx]);
+        }
+    }
+    out
+}
+
+fn build_blurred_rgba(indices: &[u8], palette: &Colors) -> Vec<u8> {
+    let mut tmp = vec![[0f32; 3]; BLUR_W * BLUR_H];
+    let mut out = vec![[0f32; 3]; BLUR_W * BLUR_H];
+    let r = 3isize;
+    // Horizontal pass
+    for y in 0..BLUR_H {
+        for x in 0..BLUR_W {
+            let mut acc = [0f32; 3];
+            let mut cnt = 0f32;
+            for dx in -r..=r {
+                let sx = (x as isize + dx).clamp(0, BLUR_W as isize - 1) as usize;
+                let c = palette[indices[y * BLUR_W + sx] as usize];
+                acc[0] += c[0] as f32;
+                acc[1] += c[1] as f32;
+                acc[2] += c[2] as f32;
+                cnt += 1.0;
+            }
+            tmp[y * BLUR_W + x] = [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+        }
+    }
+    // Vertical pass + 40% brightness dim
+    let mut rgba = vec![255u8; BLUR_W * BLUR_H * 4];
+    for y in 0..BLUR_H {
+        for x in 0..BLUR_W {
+            let mut acc = [0f32; 3];
+            let mut cnt = 0f32;
+            for dy in -r..=r {
+                let sy = (y as isize + dy).clamp(0, BLUR_H as isize - 1) as usize;
+                let c = tmp[sy * BLUR_W + x];
+                acc[0] += c[0];
+                acc[1] += c[1];
+                acc[2] += c[2];
+                cnt += 1.0;
+            }
+            let i = (y * BLUR_W + x) * 4;
+            out[y * BLUR_W + x] = [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+            rgba[i] = (out[y * BLUR_W + x][0] * 0.40).round().clamp(0.0, 255.0) as u8;
+            rgba[i + 1] = (out[y * BLUR_W + x][1] * 0.40).round().clamp(0.0, 255.0) as u8;
+            rgba[i + 2] = (out[y * BLUR_W + x][2] * 0.40).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    rgba
+}
+
 fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     idx_view: &wgpu::TextureView,
     pal_view: &wgpu::TextureView,
     uniform_buf: &wgpu::Buffer,
+    blur_view: &wgpu::TextureView,
+    blur_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("lbm_bg"),
@@ -314,6 +481,14 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(blur_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(blur_sampler),
             },
         ],
     })
@@ -372,8 +547,12 @@ pub fn render_offscreen(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let renderer = Renderer::new(device.clone(), queue.clone(), format, scene);
+    let mut renderer = Renderer::new(device.clone(), queue.clone(), format, scene);
     renderer.upload_palette(palette);
+    let mut pal_arr = [[0u8; 3]; 256];
+    for (dst, src) in pal_arr.iter_mut().zip(palette.iter()) {
+        *dst = *src;
+    }
     let framing = lbm_core::compute_framing(
         scene.width as u32,
         scene.height as u32,
@@ -383,6 +562,7 @@ pub fn render_offscreen(
         0.5,
         0.5,
     );
+    renderer.maybe_update_blur(&pal_arr, grade, false);
     renderer.render_to_view(&view, (w, h), &framing, grade, filter, FillMode::Black);
 
     let bpr_unpadded = w * 4;
@@ -603,5 +783,103 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn blur_fill_non_black_in_bars() {
+        use lbm_core::{bundle::Palette, GradeSet};
+        let (sw, sh) = (64usize, 48usize);
+        let indices = vec![1u8; sw * sh];
+        let mut colors = [[0u8; 3]; 256];
+        colors[1] = [200, 120, 80];
+        let g = Grade::IDENTITY;
+        let scene = Scene {
+            name: "solid".into(),
+            width: sw,
+            height: sh,
+            indices,
+            palettes: vec![Palette { name: "base".into(), colors, cycles: vec![] }],
+            timeline: vec![],
+            grades: GradeSet { clear: g, cloudy: g, rain: g },
+            hist: vec![0; 256],
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })) else {
+            eprintln!("skipped: no GPU adapter in this environment");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let (ow, oh) = (192u32, 120u32); // 16:10 -> Fit has 16px bars on left/right
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bar_test"),
+            size: wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut renderer = Renderer::new(device.clone(), queue.clone(), format, &scene);
+        renderer.upload_palette(&colors);
+        let framing =
+            lbm_core::compute_framing(sw as u32, sh as u32, ow, oh, lbm_core::ScaleMode::Fit, 0.5, 0.5);
+
+        // Helper to read pixel (5, 60) in the left bar
+        let read_bar_px = |renderer: &mut Renderer, fill: FillMode| -> [u8; 3] {
+            renderer.maybe_update_blur(&colors, &g, fill == FillMode::Blur);
+            renderer.render_to_view(&view, (ow, oh), &framing, &g, FilterMode::Nearest, fill);
+            let bpr = ow * 4;
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let bpr_pad = bpr.div_ceil(align) * align;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (bpr_pad * oh) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr_pad),
+                        rows_per_image: Some(oh),
+                    },
+                },
+                wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let sl = buf.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            sl.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            rx.recv().unwrap().unwrap();
+            let d = sl.get_mapped_range().unwrap();
+            let off = 60 * bpr_pad as usize + 5 * 4;
+            [d[off], d[off + 1], d[off + 2]]
+        };
+
+        assert_eq!(read_bar_px(&mut renderer, FillMode::Black), [0, 0, 0]);
+        let blur_px = read_bar_px(&mut renderer, FillMode::Blur);
+        assert!(blur_px[0] > 50 && blur_px[0] < 100, "expected ~80, got {blur_px:?}");
     }
 }

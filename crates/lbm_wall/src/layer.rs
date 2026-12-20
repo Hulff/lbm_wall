@@ -1,6 +1,7 @@
 //! Wayland wlr-layer-shell background wallpaper backend (Hyprland).
 
 use crate::app::App;
+use lbm_core::FillMode;
 use crate::control::ControlServer;
 use crate::render::{pick_surface_format, Renderer};
 use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
@@ -147,6 +148,9 @@ impl LayerApp {
         if self.app.frame_if_changed(&pal, &grade) {
             let framing = self.app.framing(self.config.width, self.config.height);
             self.renderer.upload_palette(&pal);
+            let need_blur = self.app.fill == FillMode::Blur
+                && framing.has_bars(self.config.width, self.config.height);
+            self.renderer.maybe_update_blur(&pal, &grade, need_blur);
 
             // Request the Wayland frame callback before presenting so the compositor
             // gates future draws when the wallpaper is covered by a fullscreen window.

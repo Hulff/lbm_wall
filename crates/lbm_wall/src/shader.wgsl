@@ -12,6 +12,8 @@ struct Uniforms {
 @group(0) @binding(0) var idx_tex: texture_2d<u32>;
 @group(0) @binding(1) var pal_tex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> u: Uniforms;
+@group(0) @binding(3) var blur_tex: texture_2d<f32>;
+@group(0) @binding(4) var blur_sampler: sampler;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -58,6 +60,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let fw = max(fwidth(f), vec2<f32>(1e-5));
 
     if uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 {
+        if u.grade_sat_bri_filter_fill.w > 0.5 {
+            let scene_aspect = u.scene_size.x / max(u.scene_size.y, 1.0);
+            let out_aspect = u.out_size.x / max(u.out_size.y, 1.0);
+            var scale = vec2<f32>(1.0, 1.0);
+            if out_aspect > scene_aspect {
+                scale.y = scene_aspect / out_aspect;
+            } else {
+                scale.x = out_aspect / scene_aspect;
+            }
+            let cuv = (in.uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+            let b = textureSampleLevel(blur_tex, blur_sampler, cuv, 0.0).rgb;
+            return vec4<f32>(apply_grade(b), 1.0);
+        }
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
 

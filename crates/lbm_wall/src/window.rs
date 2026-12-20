@@ -4,7 +4,7 @@ use crate::app::{App, Stats};
 use crate::control::ControlServer;
 use crate::render::{pick_surface_format, Renderer};
 use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
-use lbm_core::{FilterMode, ScaleMode, Weather};
+use lbm_core::{FillMode, FilterMode, ScaleMode, Weather};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -113,6 +113,9 @@ impl WindowApp {
         if self.app.frame_if_changed(&pal, &grade) {
             let framing = self.app.framing(gpu.config.width, gpu.config.height);
             gpu.renderer.upload_palette(&pal);
+            let need_blur = self.app.fill == FillMode::Blur
+                && framing.has_bars(gpu.config.width, gpu.config.height);
+            gpu.renderer.maybe_update_blur(&pal, &grade, need_blur);
 
             match gpu.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex) => {
@@ -364,6 +367,13 @@ impl ApplicationHandler<()> for WindowApp {
                             FilterMode::Nearest => FilterMode::SharpBilinear,
                             FilterMode::SharpBilinear => FilterMode::Smooth,
                             FilterMode::Smooth => FilterMode::Nearest,
+                        };
+                        self.app.invalidate_frame();
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("f") => {
+                        self.app.fill = match self.app.fill {
+                            FillMode::Blur => FillMode::Black,
+                            FillMode::Black => FillMode::Blur,
                         };
                         self.app.invalidate_frame();
                     }
