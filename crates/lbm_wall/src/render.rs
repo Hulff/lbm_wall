@@ -312,6 +312,7 @@ impl Renderer {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
         &self,
         view: &wgpu::TextureView,
@@ -612,7 +613,7 @@ pub fn render_offscreen(
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h as usize {
         let row = &data[y * bpr as usize..y * bpr as usize + bpr_unpadded as usize];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[..3]);
         }
     }
@@ -735,7 +736,7 @@ mod tests {
             eprintln!("skipped: no GPU adapter in this environment");
             return;
         };
-        for px in gpu.chunks_exact(3) {
+        for px in gpu.as_chunks::<3>().0 {
             assert!((px[0] as i32 - px[1] as i32).abs() <= 1, "{px:?}");
             assert!((px[1] as i32 - px[2] as i32).abs() <= 1, "{px:?}");
         }

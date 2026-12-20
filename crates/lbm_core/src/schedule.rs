@@ -146,7 +146,7 @@ mod tests {
         let s = scene(vec![cyc(280)], vec![(0, 1), (3600, 2)]);
         for i in 0..2000 {
             let w = next_change(&s, i as f64 * 7.3, i as f64 * 0.37, 600.0, i % 3 == 0);
-            assert!(w >= MIN_WAIT && w <= MAX_WAIT, "{w}");
+            assert!((MIN_WAIT..=MAX_WAIT).contains(&w), "{w}");
         }
     }
 }

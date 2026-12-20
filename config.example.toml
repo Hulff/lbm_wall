@@ -1,0 +1,36 @@
+# lbm_wall configuration (~/.config/lbm_wall/config.toml)
+
+scene = "~/repos/lbm_wall/bundles/may"
+
+[weather]
+# "auto" (Ukishima cache if fresh, else Open-Meteo), "ukishima", "openmeteo", or "off"
+source = "auto"
+# Optional coordinates for Open-Meteo (when omitted, reads Ukishima's weather-loc.json)
+# lat = -23.55
+# lon = -46.63
+poll_minutes = 20          # clamped 15..=30
+max_cache_age_minutes = 60
+
+[export]
+dir = "~/.cache/lbm_wall"
+min_interval_minutes = 10
+threshold = 0.08
+# Optional shell command run after an export (receives $LBM_PNG and $LBM_PALETTE)
+# on_change_hook = "wallust run \"$LBM_PNG\""
+
+[render]
+smooth_cycle = true        # fractional cycle blending (false = discrete original steps)
+fps = 30                   # target FPS in smooth mode / slow pan / rain overlay
+scale_mode = "cover"       # "cover" | "fit" | "integer"
+offset_x = 0.5             # 0.0..=1.0 (used when cover overflows horizontally)
+offset_y = 0.5             # 0.0..=1.0 (used when cover overflows vertically)
+filter = "nearest"         # "nearest" | "sharp-bilinear" | "smooth"
+fill = "blur"              # "blur" | "black" (bars in fit/integer mode)
+pan = "off"                # "off" | "slow" (gentle vertical pan in cover mode)
+pan_period_secs = 600.0
+rain_overlay = false       # procedural rain streaks when weather == rain
+
+[power]
+on_battery = "throttle"    # "throttle" | "pause" | "ignore"
+battery_fps = 10           # clamped 1..=30
+check_interval_secs = 30   # minimum 5

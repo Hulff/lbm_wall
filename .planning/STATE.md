@@ -1,7 +1,7 @@
 # State
 
 ## Position
-Phase 4 executed (`lbm_wall`: wgpu renderer with sRGB/gamma fix, framing cover/fit/integer + offsets, sharp-bilinear/smooth/nearest filters, cached 80x60 blur bar fill, optional slow vertical pan, fractional scale Wayland, fractional cycle blend, zero-alloc palettes, preview controls, control socket, `scripts/measure.sh`). Awaiting user live Wayland check (`--window --stats` and `scripts/measure.sh`). Next: Phase 5 (polish).
+Phase 5 complete (battery mode, multi-monitor layer-shell, optional rain overlay, README, `config.example.toml`, zero clippy warnings on `lbm_core` and `lbm_wall`). Next: Phase 6 (Ukishima integration).
 
 ## Decisions
 - Phase 0 verified by user: preview works on a real scene.

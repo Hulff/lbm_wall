@@ -120,26 +120,53 @@ If swaybg-lbm rejects the files, regenerate with `--format ilbm`.
 
 ## Rust renderer (`lbm_wall`)
 
-Build: `cargo build --offline --release -p lbm_wall`
+> **Art not included.** Living Worlds scenes are copyrighted by Mark J. Ferrari. Tools only process `.js` files you already have for personal use; do not redistribute converted art or bundles.
 
-Preview window (works on any desktop):
+### Build
+
+```bash
+cargo build --offline --release -p lbm_wall
+```
+
+### Convert a scene & configure
+
+```bash
+python3 scene2bundle.py lbm_js/may.js
+mkdir -p ~/.config/lbm_wall
+cp config.example.toml ~/.config/lbm_wall/config.toml
+```
+
+### Preview window (any desktop)
 
 ```bash
 target/release/lbm_wall --window --stats bundles/may
-# Keys: Space pause | Left/Right ±30m (Shift ±5m) | Up/Down time warp | [ ] cycle speed
-#       1 clear, 2 cloudy, 3 rain, 0 auto, W cycle weather | B smooth/discrete cycle
-#       M scale_mode (cover/fit/integer) | N filter (nearest/sharp-bilinear/smooth) | F fill (blur/black)
-#       PageUp/PageDown offset_y | P slow vertical pan | Q/Esc quit
 ```
 
-Wallpaper mode on Hyprland (wlr-layer-shell):
+Controls:
+- `Space`: pause / resume
+- `Left` / `Right`: time `-30m` / `+30m` (`Shift` for `±5m`)
+- `Up` / `Down`: time warp (`2x` / `/2`)
+- `[` / `]`: cycle speed (`/2` / `2x`)
+- `1` / `2` / `3` / `0` / `W`: clear / cloudy / rain / auto / cycle weather
+- `B`: toggle smooth vs discrete color cycling
+- `M`: cycle scale mode (`cover` / `fit` / `integer`)
+- `N`: cycle filter (`nearest` / `sharp-bilinear` / `smooth`)
+- `F`: toggle bar fill (`blur` / `black`)
+- `PageUp` / `PageDown`: `offset_y` ±0.05 (`Home` / `End` for `offset_x`)
+- `P`: toggle slow vertical pan (`cover` mode)
+- `R`: toggle procedural rain overlay
+- `Q` / `Esc`: quit
+
+### Hyprland wallpaper mode (multi-monitor layer-shell)
 
 ```ini
 # hyprland.conf
 exec-once = /path/to/lbm_wall --config ~/.config/lbm_wall/config.toml
 ```
 
-Control socket (`$XDG_RUNTIME_DIR/lbm_wall.sock`, mode 0600):
+Optional flags: `--output DP-1`, `--scale-mode fit`, `--filter sharp-bilinear`, `--fill blur`, `--pan slow`, `--rain-overlay`, `--fps 30`.
+
+### Control socket (`$XDG_RUNTIME_DIR/lbm_wall.sock`, mode 0600)
 
 ```bash
 lbm_wall ctl status
@@ -149,5 +176,9 @@ lbm_wall ctl set-scene bundles/may
 lbm_wall ctl quit
 ```
 
-Idle measurement: `scripts/measure.sh "$(pidof lbm_wall)" 60`
+### Idle measurement
+
+```bash
+scripts/measure.sh "$(pidof lbm_wall)" 60
+```
 
