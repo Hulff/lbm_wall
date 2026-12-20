@@ -127,6 +127,7 @@ fn run() -> Result<(), String> {
     let mut fill_opt: Option<FillMode> = None;
     let mut pan_opt: Option<PanMode> = None;
     let mut pan_period_opt: Option<f64> = None;
+    let mut rain_overlay_opt: Option<bool> = None;
     let mut scene_arg: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
@@ -174,6 +175,7 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "invalid --pan-period")?;
                 pan_period_opt = Some(v.max(10.0));
             }
+            "--rain-overlay" => rain_overlay_opt = Some(true),
             "--nearest" => {
                 smooth_opt = Some(false);
                 filter_opt = Some(FilterMode::Nearest);
@@ -218,6 +220,7 @@ fn run() -> Result<(), String> {
     let fill = fill_opt.unwrap_or(cfg.render.fill);
     let pan = pan_opt.unwrap_or(cfg.render.pan);
     let pan_period_secs = pan_period_opt.unwrap_or(cfg.render.pan_period_secs);
+    let rain_overlay = rain_overlay_opt.unwrap_or(cfg.render.rain_overlay);
     let scene_path = scene_arg
         .or_else(|| cfg.scene.as_deref().map(lbm_services::config::expand))
         .ok_or("no scene bundle given (pass BUNDLE_DIR or set scene in config.toml)")?;
@@ -251,6 +254,7 @@ fn run() -> Result<(), String> {
         fill,
         pan,
         pan_period_secs,
+        rain_overlay,
         cfg.render.smooth_cycle,
         max_fps,
         cfg.render.fps,

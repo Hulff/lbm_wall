@@ -98,6 +98,7 @@ pub struct App {
     pub fill: FillMode,
     pub pan: PanMode,
     pub pan_period_secs: f64,
+    pub rain_overlay: bool,
     pub smooth_cycle: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
@@ -125,6 +126,7 @@ impl App {
         fill: FillMode,
         pan: PanMode,
         pan_period_secs: f64,
+        rain_overlay: bool,
         smooth_cycle: bool,
         max_fps: Option<u32>,
         smooth_fps: u32,
@@ -155,6 +157,7 @@ impl App {
             fill,
             pan,
             pan_period_secs: pan_period_secs.max(10.0),
+            rain_overlay,
             smooth_cycle,
             max_fps,
             smooth_fps: smooth_fps.max(1),
@@ -250,11 +253,22 @@ impl App {
         (pal, grade)
     }
 
-    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode or slow pan,
+    pub fn rain_strength(&self) -> f32 {
+        if self.rain_overlay {
+            self.weather_state.rain_factor(self.anim_t)
+        } else {
+            0.0
+        }
+    }
+
+    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode or slow pan/rain,
     /// capped to `battery_fps` when on battery with `BatteryPolicy::Throttle`.
     pub fn anim_fps_cap(&self) -> Option<u32> {
+        let rain = self.rain_strength() > 0.001;
         let base = self.max_fps.or_else(|| {
-            (self.smooth_cycle || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
+            (self.smooth_cycle
+                || rain
+                || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
                 .then_some(self.smooth_fps)
         });
         if self.on_battery && self.power.on_battery == BatteryPolicy::Throttle {
@@ -280,6 +294,7 @@ impl App {
             return false;
         }
         if self.time_warp > 1.0
+            || self.rain_strength() > 0.001
             || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover)
             || self.weather_state.is_fading(self.anim_t)
         {
@@ -336,6 +351,10 @@ impl App {
 
     /// Returns true if this frame differs from the last presented one (and records it).
     pub fn frame_if_changed(&mut self, pal: &Colors, grade: &Grade, eff_oy: f32) -> bool {
+        if self.rain_strength() > 0.001 {
+            self.last_frame = None;
+            return true;
+        }
         let ox = (self.offset_x * 10000.0).round() as u32;
         let oy = (eff_oy * 10000.0).round() as u32;
         if let Some((ref lp, ref lg, sm, lox, loy, lf, lfill)) = self.last_frame {
@@ -474,6 +493,7 @@ mod tests {
             FillMode::Blur,
             PanMode::Off,
             600.0,
+            false,
             true,
             None,
             30,
@@ -494,6 +514,7 @@ mod tests {
             FillMode::Blur,
             PanMode::Off,
             600.0,
+            false,
             true,
             None,
             30,
@@ -524,6 +545,7 @@ mod tests {
             FillMode::Blur,
             PanMode::Off,
             600.0,
+            false,
             true,
             None,
             30,

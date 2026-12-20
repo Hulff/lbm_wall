@@ -50,6 +50,7 @@ pub struct RenderCfg {
     pub fill: FillMode,
     pub pan: PanMode,
     pub pan_period_secs: f64,
+    pub rain_overlay: bool,
 }
 
 impl Default for RenderCfg {
@@ -64,6 +65,7 @@ impl Default for RenderCfg {
             fill: FillMode::Blur,
             pan: PanMode::Off,
             pan_period_secs: 600.0,
+            rain_overlay: false,
         }
     }
 }

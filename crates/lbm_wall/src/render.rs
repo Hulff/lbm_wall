@@ -16,6 +16,7 @@ struct Uniforms {
     // x = sat, y = bri, z = filter (0 nearest, 1 sharp-bilinear, 2 smooth), w = fill (0 black, 1 blur)
     grade_sat_bri_filter_fill: [f32; 4],
     grade_tint: [f32; 4],
+    time_and_rain: [f32; 4],
 }
 
 pub struct Renderer {
@@ -138,6 +139,7 @@ impl Renderer {
             dst_rect: [0.0, 0.0, scene.width as f32, scene.height as f32],
             grade_sat_bri_filter_fill: [1.0, 1.0, 0.0, 0.0],
             grade_tint: [1.0, 1.0, 1.0, 0.0],
+            time_and_rain: [0.0; 4],
         };
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm_uniforms"),
@@ -318,6 +320,7 @@ impl Renderer {
         grade: &Grade,
         filter: FilterMode,
         fill: FillMode,
+        rain: (f32, f32),
     ) {
         let (out_w, out_h) = out_size;
         let filter_val = match filter {
@@ -335,6 +338,7 @@ impl Renderer {
             dst_rect: [framing.dst_x, framing.dst_y, framing.dst_w, framing.dst_h],
             grade_sat_bri_filter_fill: [grade.saturation, grade.brightness, filter_val, fill_val],
             grade_tint: [grade.tint[0], grade.tint[1], grade.tint[2], 0.0],
+            time_and_rain: [rain.0, rain.1, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniform));
 
@@ -563,7 +567,7 @@ pub fn render_offscreen(
         0.5,
     );
     renderer.maybe_update_blur(&pal_arr, grade, false);
-    renderer.render_to_view(&view, (w, h), &framing, grade, filter, FillMode::Black);
+    renderer.render_to_view(&view, (w, h), &framing, grade, filter, FillMode::Black, (0.0, 0.0));
 
     let bpr_unpadded = w * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -839,7 +843,7 @@ mod tests {
         // Helper to read pixel (5, 60) in the left bar
         let read_bar_px = |renderer: &mut Renderer, fill: FillMode| -> [u8; 3] {
             renderer.maybe_update_blur(&colors, &g, fill == FillMode::Blur);
-            renderer.render_to_view(&view, (ow, oh), &framing, &g, FilterMode::Nearest, fill);
+            renderer.render_to_view(&view, (ow, oh), &framing, &g, FilterMode::Nearest, fill, (0.0, 0.0));
             let bpr = ow * 4;
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let bpr_pad = bpr.div_ceil(align) * align;
@@ -881,5 +885,99 @@ mod tests {
         assert_eq!(read_bar_px(&mut renderer, FillMode::Black), [0, 0, 0]);
         let blur_px = read_bar_px(&mut renderer, FillMode::Blur);
         assert!(blur_px[0] > 50 && blur_px[0] < 100, "expected ~80, got {blur_px:?}");
+    }
+
+    #[test]
+    fn rain_overlay_changes_output() {
+        let Some(scene) = load_may() else {
+            eprintln!("skipped: bundles/may missing");
+            return;
+        };
+        let pal = scene.palette_at(43200.0, 0.0, lbm_core::DEFAULT_BLEND_WINDOW);
+        let g = Grade::IDENTITY;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })) else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let (ow, oh) = (320u32, 240u32);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rain_test"),
+            size: wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let renderer = Renderer::new(device.clone(), queue.clone(), format, &scene);
+        renderer.upload_palette(&pal);
+        let framing = lbm_core::compute_framing(
+            scene.width as u32,
+            scene.height as u32,
+            ow,
+            oh,
+            lbm_core::ScaleMode::Cover,
+            0.5,
+            0.5,
+        );
+        let render_sum = |rain_strength: f32| -> Vec<u8> {
+            renderer.render_to_view(
+                &view,
+                (ow, oh),
+                &framing,
+                &g,
+                FilterMode::Nearest,
+                FillMode::Black,
+                (1.5, rain_strength),
+            );
+            let bpr = ow * 4;
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let bpr_pad = bpr.div_ceil(align) * align;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (bpr_pad * oh) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr_pad),
+                        rows_per_image: Some(oh),
+                    },
+                },
+                wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let sl = buf.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            sl.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            rx.recv().unwrap().unwrap();
+            sl.get_mapped_range().unwrap().to_vec()
+        };
+        assert_ne!(render_sum(0.0), render_sum(1.0));
     }
 }

@@ -11,13 +11,15 @@ pub struct WeatherState {
     grades: GradeSet,
     target: Weather,
     from: Grade,
+    from_rain: f32,
     start: f64,
     duration: f64,
 }
 
 impl WeatherState {
     pub fn new(initial: Weather, grades: GradeSet, duration: f64) -> Self {
-        WeatherState { from: grades.get(initial), grades, target: initial, start: 0.0, duration }
+        let from_rain = if initial == Weather::Rain { 1.0 } else { 0.0 };
+        WeatherState { from: grades.get(initial), from_rain, grades, target: initial, start: 0.0, duration }
     }
 
     pub fn target(&self) -> Weather {
@@ -30,17 +32,27 @@ impl WeatherState {
             return;
         }
         self.from = self.grade_at(now);
+        self.from_rain = self.rain_factor(now);
         self.target = w;
         self.start = now;
     }
 
-    pub fn grade_at(&self, now: f64) -> Grade {
-        let f = if self.duration <= 0.0 {
+    fn factor(&self, now: f64) -> f32 {
+        if self.duration <= 0.0 {
             1.0
         } else {
-            ((now - self.start) / self.duration).clamp(0.0, 1.0)
-        };
-        Grade::lerp(&self.from, &self.grades.get(self.target), f as f32)
+            ((now - self.start) / self.duration).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    pub fn grade_at(&self, now: f64) -> Grade {
+        Grade::lerp(&self.from, &self.grades.get(self.target), self.factor(now))
+    }
+
+    /// Smooth 0..1 rain intensity matching the weather crossfade.
+    pub fn rain_factor(&self, now: f64) -> f32 {
+        let to_rain = if self.target == Weather::Rain { 1.0 } else { 0.0 };
+        self.from_rain + (to_rain - self.from_rain) * self.factor(now)
     }
 
     pub fn is_fading(&self, now: f64) -> bool {

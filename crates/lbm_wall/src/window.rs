@@ -77,9 +77,10 @@ impl WindowApp {
         } else {
             ""
         };
-        let paused = if self.app.paused { " | PAUSED" } else { "" };
+        let rain_s = if self.app.rain_overlay { " rain" } else { "" };
+        let paused = if self.app.is_effectively_paused() { " | PAUSED" } else { "" };
         let title = format!(
-            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {sm} {filt}{pan_s} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
+            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {sm} {filt}{pan_s}{rain_s} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
         );
         gpu.window.set_title(&title);
     }
@@ -116,6 +117,7 @@ impl WindowApp {
 
         let (pal, grade) = self.app.current_palette_and_grade();
         let eff_oy = self.app.effective_offset_y(gpu.config.width, gpu.config.height);
+        let rain = (self.app.anim_t as f32, self.app.rain_strength());
         if self.app.frame_if_changed(&pal, &grade, eff_oy) {
             let framing = self.app.framing(gpu.config.width, gpu.config.height);
             gpu.renderer.upload_palette(&pal);
@@ -133,6 +135,7 @@ impl WindowApp {
                         &grade,
                         self.app.filter,
                         self.app.fill,
+                        rain,
                     );
                     gpu.renderer.queue().present(tex);
                     self.app.frames += 1;
@@ -147,6 +150,7 @@ impl WindowApp {
                         &grade,
                         self.app.filter,
                         self.app.fill,
+                        rain,
                     );
                     gpu.renderer.queue().present(tex);
                     self.app.frames += 1;
@@ -388,6 +392,10 @@ impl ApplicationHandler<()> for WindowApp {
                             PanMode::Off => PanMode::Slow,
                             PanMode::Slow => PanMode::Off,
                         };
+                        self.app.invalidate_frame();
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("r") => {
+                        self.app.rain_overlay = !self.app.rain_overlay;
                         self.app.invalidate_frame();
                     }
                     Key::Character(c) if c.eq_ignore_ascii_case("b") => {

@@ -287,7 +287,9 @@ impl LayerApp {
         let eff_oy = self.app.effective_offset_y(pw, ph);
         let framing = self.app.framing(pw, ph);
 
-        let changed = self.outputs[idx].frame_changed(&pal, &grade, &self.app, eff_oy);
+        let rain = (self.app.anim_t as f32, self.app.rain_strength());
+        let changed = rain.1 > 0.001
+            || self.outputs[idx].frame_changed(&pal, &grade, &self.app, eff_oy);
 
         if changed {
             self.renderer.upload_palette(&pal);
@@ -312,6 +314,7 @@ impl LayerApp {
                             &grade,
                             self.app.filter,
                             self.app.fill,
+                            rain,
                         );
                         self.renderer.queue().present(tex);
                         self.app.frames += 1;
@@ -326,6 +329,7 @@ impl LayerApp {
                             &grade,
                             self.app.filter,
                             self.app.fill,
+                            rain,
                         );
                         self.renderer.queue().present(tex);
                         self.app.frames += 1;

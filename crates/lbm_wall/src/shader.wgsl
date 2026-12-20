@@ -7,6 +7,8 @@ struct Uniforms {
     grade_sat_bri_filter_fill: vec4<f32>,
     // xyz = tint, w = unused
     grade_tint: vec4<f32>,
+    // x = anim_t (seconds), y = rain_strength (0..1), zw = unused
+    time_and_rain: vec4<f32>,
 };
 
 @group(0) @binding(0) var idx_tex: texture_2d<u32>;
@@ -49,6 +51,17 @@ fn apply_grade(c_in: vec3<f32>) -> vec3<f32> {
     let luma = dot(c_in, vec3<f32>(0.299, 0.587, 0.114));
     let c = (vec3<f32>(luma) + (c_in - vec3<f32>(luma)) * sat) * tint * bri;
     return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn rain_layer(px: vec2<f32>, t: f32, scale: f32, speed: f32, seed: f32) -> f32 {
+    let p = vec2<f32>(px.x + px.y * 0.18, px.y * 0.08 - t * speed) * scale;
+    let cell = floor(p);
+    let f = fract(p);
+    let h = fract(sin(dot(cell + vec2<f32>(seed, seed * 1.7), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let on = step(0.86, h);
+    let x_mask = smoothstep(0.18, 0.0, abs(f.x - 0.5));
+    let y_mask = smoothstep(0.0, 0.25, f.y) * smoothstep(1.0, 0.65, f.y);
+    return on * x_mask * y_mask;
 }
 
 @fragment
@@ -95,5 +108,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
     }
 
-    return vec4<f32>(apply_grade(rgb), 1.0);
+    var final_rgb = apply_grade(rgb);
+    if u.time_and_rain.y > 0.001 {
+        let t = u.time_and_rain.x;
+        let r = (rain_layer(px, t, 0.14, 18.0, 1.0) * 0.65
+            + rain_layer(px, t, 0.22, 26.0, 7.3) * 0.35)
+            * u.time_and_rain.y;
+        final_rgb = clamp(final_rgb + vec3<f32>(0.65, 0.78, 0.95) * (r * 0.22), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(final_rgb, 1.0);
 }
