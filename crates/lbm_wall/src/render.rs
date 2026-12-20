@@ -341,7 +341,7 @@ pub fn render_offscreen(
     grade: &Grade,
     w: u32,
     h: u32,
-    smooth: bool,
+    filter: FilterMode,
     srgb_target: bool,
 ) -> Option<Vec<u8>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -383,14 +383,7 @@ pub fn render_offscreen(
         0.5,
         0.5,
     );
-    renderer.render_to_view(
-        &view,
-        (w, h),
-        &framing,
-        grade,
-        if smooth { FilterMode::Smooth } else { FilterMode::Nearest },
-        FillMode::Black,
-    );
+    renderer.render_to_view(&view, (w, h), &framing, grade, filter, FillMode::Black);
 
     let bpr_unpadded = w * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -493,7 +486,7 @@ mod tests {
             &Grade::IDENTITY,
             scene.width as u32,
             scene.height as u32,
-            false,
+            FilterMode::Nearest,
             false,
         ) else {
             eprintln!("skipped: no GPU adapter in this environment");
@@ -526,7 +519,7 @@ mod tests {
             &Grade::IDENTITY,
             scene.width as u32,
             scene.height as u32,
-            false,
+            FilterMode::Nearest,
             true,
         ) else {
             eprintln!("skipped: no GPU adapter in this environment");
@@ -554,13 +547,61 @@ mod tests {
         };
         let pal = scene.palette_at(43200.0, 0.0, lbm_core::DEFAULT_BLEND_WINDOW);
         let gray = Grade { saturation: 0.0, ..Grade::IDENTITY };
-        let Some(gpu) = render_offscreen(&scene, &pal, &gray, 64, 48, false, false) else {
+        let Some(gpu) = render_offscreen(&scene, &pal, &gray, 64, 48, FilterMode::Nearest, false) else {
             eprintln!("skipped: no GPU adapter in this environment");
             return;
         };
         for px in gpu.chunks_exact(3) {
             assert!((px[0] as i32 - px[1] as i32).abs() <= 1, "{px:?}");
             assert!((px[1] as i32 - px[2] as i32).abs() <= 1, "{px:?}");
+        }
+    }
+
+    #[test]
+    fn filter_2_5x_sharp_bilinear_png_test() {
+        use lbm_core::{bundle::Palette, GradeSet};
+        let (sw, sh) = (32usize, 24usize);
+        let mut indices = vec![0u8; sw * sh];
+        for y in 0..sh {
+            for x in 0..sw {
+                indices[y * sw + x] = (x % 2) as u8;
+            }
+        }
+        let mut colors = [[0u8; 3]; 256];
+        colors[1] = [255, 255, 255];
+        let g = Grade::IDENTITY;
+        let scene = Scene {
+            name: "stripes".into(),
+            width: sw,
+            height: sh,
+            indices,
+            palettes: vec![Palette { name: "base".into(), colors, cycles: vec![] }],
+            timeline: vec![],
+            grades: GradeSet { clear: g, cloudy: g, rain: g },
+            hist: vec![0; 256],
+        };
+        let (ow, oh) = (80u32, 60u32); // exact 2.5x
+        let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        for (mode, name) in [
+            (FilterMode::Nearest, "nearest"),
+            (FilterMode::SharpBilinear, "sharp_bilinear"),
+            (FilterMode::Smooth, "smooth"),
+        ] {
+            let Some(rgb) = render_offscreen(&scene, &colors, &g, ow, oh, mode, false) else {
+                eprintln!("skipped: no GPU adapter in this environment");
+                return;
+            };
+            let png = lbm_services::export::png_bytes(ow as usize, oh as usize, &rgb).unwrap();
+            let _ = std::fs::write(out_dir.join(format!("filter_test_{name}.png")), png);
+            if mode == FilterMode::SharpBilinear {
+                // Every 5-pixel period (2 source texels at 2.5x) must repeat identically across rows.
+                let row = &rgb[10 * ow as usize * 3..11 * ow as usize * 3];
+                for x in 5..(ow as usize - 5) {
+                    let a = row[x * 3] as i32;
+                    let b = row[(x + 5) * 3] as i32;
+                    assert!((a - b).abs() <= 2, "x={x}: {a} vs {b}");
+                }
+            }
         }
     }
 }

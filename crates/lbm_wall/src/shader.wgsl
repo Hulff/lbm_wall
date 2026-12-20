@@ -53,24 +53,31 @@ fn apply_grade(c_in: vec3<f32>) -> vec3<f32> {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.uv * u.out_size;
     let uv = (px - u.dst_rect.xy) / max(u.dst_rect.zw, vec2<f32>(1.0));
+    // Compute derivatives in uniform control flow before any early return.
+    let f = uv * u.scene_size - vec2<f32>(0.5);
+    let fw = max(fwidth(f), vec2<f32>(1e-5));
+
     if uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
 
     var rgb: vec3<f32>;
     let filter_mode = u.grade_sat_bri_filter_fill.z;
-    if filter_mode > 0.5 {
-        // Smooth upscale: look up 4 neighboring palette colors and blend RGB, never indices.
-        let f = uv * u.scene_size - vec2<f32>(0.5);
+    if filter_mode < 0.5 {
+        rgb = sample_idx(vec2<i32>(floor(uv * u.scene_size)));
+    } else {
         let p0 = vec2<i32>(floor(f));
-        let t = fract(f);
+        let frac_f = fract(f);
+        let t = select(
+            frac_f,
+            clamp((frac_f - vec2<f32>(0.5)) / fw + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0)),
+            filter_mode < 1.5
+        );
         let c00 = sample_idx(p0);
         let c10 = sample_idx(p0 + vec2<i32>(1, 0));
         let c01 = sample_idx(p0 + vec2<i32>(0, 1));
         let c11 = sample_idx(p0 + vec2<i32>(1, 1));
         rgb = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
-    } else {
-        rgb = sample_idx(vec2<i32>(floor(uv * u.scene_size)));
     }
 
     return vec4<f32>(apply_grade(rgb), 1.0);
