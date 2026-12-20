@@ -17,7 +17,7 @@ use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--stats] [--fps N] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--pan off|slow] [--pan-period SECS] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--fps N] [--output NAME] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--pan off|slow] [--pan-period SECS] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
 ";
 
@@ -113,6 +113,7 @@ fn run() -> Result<(), String> {
     let mut use_window = false;
     let mut show_stats = false;
     let mut max_fps: Option<u32> = None;
+    let mut output_filter: Option<String> = None;
     let mut config_path = Config::default_path();
     let mut socket_path = default_socket_path();
     let mut time_override = None;
@@ -143,6 +144,9 @@ fn run() -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid --fps number")?;
                 max_fps = Some(v.max(1));
+            }
+            "--output" => {
+                output_filter = Some(args.next().ok_or("--output requires a monitor name")?);
             }
             "--scale-mode" => {
                 scale_mode_opt = Some(parse_scale_mode(&args.next().ok_or("--scale-mode requires a value")?)?);
@@ -256,7 +260,7 @@ fn run() -> Result<(), String> {
     if use_window {
         window::run(app, socket_path, weather_worker, export_worker, show_stats)
     } else {
-        layer::run(app, socket_path, weather_worker, export_worker)
+        layer::run(app, socket_path, weather_worker, export_worker, output_filter)
     }
 }
 
