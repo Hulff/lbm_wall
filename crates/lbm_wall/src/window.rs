@@ -4,7 +4,7 @@ use crate::app::{App, Stats};
 use crate::control::ControlServer;
 use crate::render::{pick_surface_format, Renderer};
 use crate::workers::{ExportRequest, ExportWorker, WeatherWorker};
-use lbm_core::{FillMode, FilterMode, ScaleMode, Weather};
+use lbm_core::{FillMode, FilterMode, PanMode, ScaleMode, Weather};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -72,9 +72,14 @@ impl WindowApp {
             FilterMode::SharpBilinear => "sharp",
             FilterMode::Smooth => "smooth",
         };
+        let pan_s = if self.app.pan == PanMode::Slow && self.app.scale_mode == ScaleMode::Cover {
+            " pan"
+        } else {
+            ""
+        };
         let paused = if self.app.paused { " | PAUSED" } else { "" };
         let title = format!(
-            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {sm} {filt} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
+            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {sm} {filt}{pan_s} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
         );
         gpu.window.set_title(&title);
     }
@@ -110,7 +115,8 @@ impl WindowApp {
         }
 
         let (pal, grade) = self.app.current_palette_and_grade();
-        if self.app.frame_if_changed(&pal, &grade) {
+        let eff_oy = self.app.effective_offset_y(gpu.config.width, gpu.config.height);
+        if self.app.frame_if_changed(&pal, &grade, eff_oy) {
             let framing = self.app.framing(gpu.config.width, gpu.config.height);
             gpu.renderer.upload_palette(&pal);
             let need_blur = self.app.fill == FillMode::Blur
@@ -374,6 +380,13 @@ impl ApplicationHandler<()> for WindowApp {
                         self.app.fill = match self.app.fill {
                             FillMode::Blur => FillMode::Black,
                             FillMode::Black => FillMode::Blur,
+                        };
+                        self.app.invalidate_frame();
+                    }
+                    Key::Character(c) if c.eq_ignore_ascii_case("p") => {
+                        self.app.pan = match self.app.pan {
+                            PanMode::Off => PanMode::Slow,
+                            PanMode::Slow => PanMode::Off,
                         };
                         self.app.invalidate_frame();
                     }

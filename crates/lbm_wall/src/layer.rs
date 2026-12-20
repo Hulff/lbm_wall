@@ -145,7 +145,8 @@ impl LayerApp {
         self.app.tick(now, latest_w);
 
         let (pal, grade) = self.app.current_palette_and_grade();
-        if self.app.frame_if_changed(&pal, &grade) {
+        let eff_oy = self.app.effective_offset_y(self.config.width, self.config.height);
+        if self.app.frame_if_changed(&pal, &grade, eff_oy) {
             let framing = self.app.framing(self.config.width, self.config.height);
             self.renderer.upload_palette(&pal);
             let need_blur = self.app.fill == FillMode::Blur

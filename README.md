@@ -127,7 +127,9 @@ Preview window (works on any desktop):
 ```bash
 target/release/lbm_wall --window --stats bundles/may
 # Keys: Space pause | Left/Right ±30m (Shift ±5m) | Up/Down time warp | [ ] cycle speed
-#       1 clear, 2 cloudy, 3 rain, 0 auto, W cycle weather | B smooth/discrete cycle | N upscale | Q/Esc quit
+#       1 clear, 2 cloudy, 3 rain, 0 auto, W cycle weather | B smooth/discrete cycle
+#       M scale_mode (cover/fit/integer) | N filter (nearest/sharp-bilinear/smooth) | F fill (blur/black)
+#       PageUp/PageDown offset_y | P slow vertical pan | Q/Esc quit
 ```
 
 Wallpaper mode on Hyprland (wlr-layer-shell):

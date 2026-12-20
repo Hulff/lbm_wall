@@ -28,6 +28,25 @@ pub enum FillMode {
     Black,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PanMode {
+    #[default]
+    Off,
+    Slow,
+}
+
+/// Smooth sine oscillation of `offset_y` between 0.0 and 1.0 when `PanMode::Slow` is active.
+pub fn pan_offset_y(base_offset_y: f32, t: f64, period_secs: f64, mode: PanMode) -> f32 {
+    match mode {
+        PanMode::Off => base_offset_y.clamp(0.0, 1.0),
+        PanMode::Slow => {
+            let phase = std::f64::consts::TAU * t / period_secs.max(1.0);
+            (0.5 + 0.5 * phase.sin()) as f32
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FramingRect {
     pub scale: f32,
@@ -197,5 +216,19 @@ mod tests {
         approx(f2160.scale, 4.5);
         let i2160 = compute_framing(640, 480, 3840, 2160, ScaleMode::Integer, 0.5, 0.5);
         approx(i2160.scale, 4.0);
+    }
+
+    #[test]
+    fn pan_off_returns_base() {
+        approx(pan_offset_y(0.25, 123.0, 600.0, PanMode::Off), 0.25);
+    }
+
+    #[test]
+    fn pan_slow_bounds_and_period() {
+        let p = 600.0;
+        approx(pan_offset_y(0.2, 0.0, p, PanMode::Slow), 0.5);
+        approx(pan_offset_y(0.2, p * 0.25, p, PanMode::Slow), 1.0);
+        approx(pan_offset_y(0.2, p * 0.75, p, PanMode::Slow), 0.0);
+        approx(pan_offset_y(0.2, p, p, PanMode::Slow), 0.5);
     }
 }

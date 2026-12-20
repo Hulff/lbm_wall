@@ -1,6 +1,6 @@
 //! Config from `~/.config/lbm_wall/config.toml`. A missing file gives defaults.
 
-use lbm_core::framing::{FillMode, FilterMode, ScaleMode};
+use lbm_core::framing::{FillMode, FilterMode, PanMode, ScaleMode};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,8 @@ pub struct RenderCfg {
     pub offset_y: f32,
     pub filter: FilterMode,
     pub fill: FillMode,
+    pub pan: PanMode,
+    pub pan_period_secs: f64,
 }
 
 impl Default for RenderCfg {
@@ -60,6 +62,8 @@ impl Default for RenderCfg {
             offset_y: 0.5,
             filter: FilterMode::Nearest,
             fill: FillMode::Blur,
+            pan: PanMode::Off,
+            pan_period_secs: 600.0,
         }
     }
 }
@@ -83,6 +87,8 @@ impl Config {
         c.render.fps = c.render.fps.max(1);
         c.render.offset_x = if c.render.offset_x.is_finite() { c.render.offset_x.clamp(0.0, 1.0) } else { 0.5 };
         c.render.offset_y = if c.render.offset_y.is_finite() { c.render.offset_y.clamp(0.0, 1.0) } else { 0.5 };
+        c.render.pan_period_secs =
+            if c.render.pan_period_secs.is_finite() { c.render.pan_period_secs.max(10.0) } else { 600.0 };
         if !(c.export.threshold.is_finite() && c.export.threshold >= 0.0) {
             c.export.threshold = ExportCfg::default().threshold;
         }

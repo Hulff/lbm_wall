@@ -9,7 +9,7 @@ mod workers;
 
 use app::App;
 use control::{default_socket_path, send_command};
-use lbm_core::{FillMode, FilterMode, ScaleMode, Scene, Weather};
+use lbm_core::{FillMode, FilterMode, PanMode, ScaleMode, Scene, Weather};
 use lbm_services::config::Config;
 use lbm_services::service;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--stats] [--fps N] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--fps N] [--scale-mode cover|fit|integer] [--offset-x F] [--offset-y F] [--filter nearest|sharp-bilinear|smooth] [--fill blur|black] [--pan off|slow] [--pan-period SECS] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
 ";
 
@@ -63,6 +63,14 @@ fn parse_fill(s: &str) -> Result<FillMode, String> {
         "blur" => Ok(FillMode::Blur),
         "black" => Ok(FillMode::Black),
         _ => Err(format!("unknown fill: {s}")),
+    }
+}
+
+fn parse_pan(s: &str) -> Result<PanMode, String> {
+    match s {
+        "off" => Ok(PanMode::Off),
+        "slow" => Ok(PanMode::Slow),
+        _ => Err(format!("unknown pan: {s}")),
     }
 }
 
@@ -116,6 +124,8 @@ fn run() -> Result<(), String> {
     let mut offset_y_opt: Option<f32> = None;
     let mut filter_opt: Option<FilterMode> = None;
     let mut fill_opt: Option<FillMode> = None;
+    let mut pan_opt: Option<PanMode> = None;
+    let mut pan_period_opt: Option<f64> = None;
     let mut scene_arg: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
@@ -148,6 +158,17 @@ fn run() -> Result<(), String> {
             }
             "--fill" => {
                 fill_opt = Some(parse_fill(&args.next().ok_or("--fill requires a value")?)?);
+            }
+            "--pan" => {
+                pan_opt = Some(parse_pan(&args.next().ok_or("--pan requires off|slow")?)?);
+            }
+            "--pan-period" => {
+                let v: f64 = args
+                    .next()
+                    .ok_or("--pan-period requires seconds")?
+                    .parse()
+                    .map_err(|_| "invalid --pan-period")?;
+                pan_period_opt = Some(v.max(10.0));
             }
             "--nearest" => {
                 smooth_opt = Some(false);
@@ -191,6 +212,8 @@ fn run() -> Result<(), String> {
         .or_else(|| smooth_opt.map(|s| if s { FilterMode::Smooth } else { FilterMode::Nearest }))
         .unwrap_or(cfg.render.filter);
     let fill = fill_opt.unwrap_or(cfg.render.fill);
+    let pan = pan_opt.unwrap_or(cfg.render.pan);
+    let pan_period_secs = pan_period_opt.unwrap_or(cfg.render.pan_period_secs);
     let scene_path = scene_arg
         .or_else(|| cfg.scene.as_deref().map(lbm_services::config::expand))
         .ok_or("no scene bundle given (pass BUNDLE_DIR or set scene in config.toml)")?;
@@ -222,6 +245,8 @@ fn run() -> Result<(), String> {
         offset_y,
         filter,
         fill,
+        pan,
+        pan_period_secs,
         cfg.render.smooth_cycle,
         max_fps,
         cfg.render.fps,

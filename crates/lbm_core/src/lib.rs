@@ -13,7 +13,7 @@ pub mod weather;
 
 pub use bundle::{Cycle, Palette, Scene};
 pub use crossfade::WeatherState;
-pub use framing::{compute_framing, FillMode, FilterMode, FramingRect, ScaleMode};
+pub use framing::{compute_framing, pan_offset_y, FillMode, FilterMode, FramingRect, PanMode, ScaleMode};
 pub use grade::{Grade, GradeSet};
 pub use time::{palette_pair, PalettePair, DAY};
 pub use weather::{from_wmo, Weather, WeatherSource};

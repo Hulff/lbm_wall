@@ -2,12 +2,12 @@
 
 use crate::control::Cmd;
 use lbm_core::{
-    compute_framing,
+    compute_framing, pan_offset_y,
     crossfade::DEFAULT_FADE_SECS,
     schedule::next_change,
     time::palette_pair,
-    Colors, FillMode, FilterMode, FramingRect, Grade, ScaleMode, Scene, Weather, WeatherState, DAY,
-    DEFAULT_BLEND_WINDOW,
+    Colors, FillMode, FilterMode, FramingRect, Grade, PanMode, ScaleMode, Scene, Weather,
+    WeatherState, DAY, DEFAULT_BLEND_WINDOW,
 };
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -94,6 +94,8 @@ pub struct App {
     pub offset_y: f32,
     pub filter: FilterMode,
     pub fill: FillMode,
+    pub pan: PanMode,
+    pub pan_period_secs: f64,
     pub smooth_cycle: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
@@ -116,6 +118,8 @@ impl App {
         offset_y: f32,
         filter: FilterMode,
         fill: FillMode,
+        pan: PanMode,
+        pan_period_secs: f64,
         smooth_cycle: bool,
         max_fps: Option<u32>,
         smooth_fps: u32,
@@ -142,6 +146,8 @@ impl App {
             offset_y: offset_y.clamp(0.0, 1.0),
             filter,
             fill,
+            pan,
+            pan_period_secs: pan_period_secs.max(10.0),
             smooth_cycle,
             max_fps,
             smooth_fps: smooth_fps.max(1),
@@ -226,7 +232,10 @@ impl App {
     /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode,
     /// else `None` (discrete mode sleeps until the next cycle step).
     pub fn anim_fps_cap(&self) -> Option<u32> {
-        self.max_fps.or_else(|| self.smooth_cycle.then_some(self.smooth_fps))
+        self.max_fps.or_else(|| {
+            (self.smooth_cycle || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
+                .then_some(self.smooth_fps)
+        })
     }
 
     /// Time until the next palette or grade change. `None` while paused.
@@ -239,12 +248,15 @@ impl App {
         Some(Duration::from_secs_f64((secs / self.cycle_speed.max(0.125)).max(0.001)))
     }
 
-    /// True when palette or grade is actively changing (cycles, time blend, or weather fade).
+    /// True when palette, grade, or slow pan is actively changing.
     pub fn is_animating(&self) -> bool {
         if self.paused {
             return false;
         }
-        if self.time_warp > 1.0 || self.weather_state.is_fading(self.anim_t) {
+        if self.time_warp > 1.0
+            || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover)
+            || self.weather_state.is_fading(self.anim_t)
+        {
             return true;
         }
         let pair = palette_pair(self.secs_of_day(), &self.scene.timeline, self.blend_window);
@@ -255,7 +267,26 @@ impl App {
         pal.cycles.iter().any(|c| c.rate > 0 && c.high > c.low && c.low >= 0)
     }
 
+    pub fn effective_offset_y(&self, out_w: u32, out_h: u32) -> f32 {
+        if self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover {
+            let base = compute_framing(
+                self.scene.width as u32,
+                self.scene.height as u32,
+                out_w,
+                out_h,
+                self.scale_mode,
+                self.offset_x,
+                self.offset_y,
+            );
+            if base.has_vertical_overflow(out_h) {
+                return pan_offset_y(self.offset_y, self.anim_t, self.pan_period_secs, self.pan);
+            }
+        }
+        self.offset_y
+    }
+
     pub fn framing(&self, out_w: u32, out_h: u32) -> FramingRect {
+        let oy = self.effective_offset_y(out_w, out_h);
         compute_framing(
             self.scene.width as u32,
             self.scene.height as u32,
@@ -263,7 +294,7 @@ impl App {
             out_h,
             self.scale_mode,
             self.offset_x,
-            self.offset_y,
+            oy,
         )
     }
 
@@ -278,9 +309,9 @@ impl App {
     }
 
     /// Returns true if this frame differs from the last presented one (and records it).
-    pub fn frame_if_changed(&mut self, pal: &Colors, grade: &Grade) -> bool {
+    pub fn frame_if_changed(&mut self, pal: &Colors, grade: &Grade, eff_oy: f32) -> bool {
         let ox = (self.offset_x * 10000.0).round() as u32;
-        let oy = (self.offset_y * 10000.0).round() as u32;
+        let oy = (eff_oy * 10000.0).round() as u32;
         if let Some((ref lp, ref lg, sm, lox, loy, lf, lfill)) = self.last_frame {
             if *lp == *pal
                 && *lg == *grade
@@ -415,6 +446,8 @@ mod tests {
             0.5,
             FilterMode::Nearest,
             FillMode::Blur,
+            PanMode::Off,
+            600.0,
             true,
             None,
             30,
@@ -432,6 +465,8 @@ mod tests {
             0.5,
             FilterMode::Nearest,
             FillMode::Blur,
+            PanMode::Off,
+            600.0,
             true,
             None,
             30,
@@ -454,14 +489,16 @@ mod tests {
             0.5,
             FilterMode::Nearest,
             FillMode::Blur,
+            PanMode::Off,
+            600.0,
             true,
             None,
             30,
         );
         let pal = [[10u8, 20, 30]; 256];
-        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
-        assert!(!app.frame_if_changed(&pal, &Grade::IDENTITY));
+        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY, 0.5));
+        assert!(!app.frame_if_changed(&pal, &Grade::IDENTITY, 0.5));
         app.filter = FilterMode::Smooth;
-        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
+        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY, 0.5));
     }
 }
