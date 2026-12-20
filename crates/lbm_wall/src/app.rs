@@ -9,6 +9,8 @@ use lbm_core::{
     Colors, FillMode, FilterMode, FramingRect, Grade, PanMode, ScaleMode, Scene, Weather,
     WeatherState, DAY, DEFAULT_BLEND_WINDOW,
 };
+use lbm_services::config::{BatteryPolicy, PowerCfg};
+use lbm_services::power::is_on_battery;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -99,6 +101,9 @@ pub struct App {
     pub smooth_cycle: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
+    pub power: PowerCfg,
+    pub on_battery: bool,
+    last_power_check: Instant,
     pub time_warp: f64,
     pub cycle_speed: f64,
     last_frame: Option<(Colors, Grade, ScaleMode, u32, u32, FilterMode, FillMode)>,
@@ -123,11 +128,13 @@ impl App {
         smooth_cycle: bool,
         max_fps: Option<u32>,
         smooth_fps: u32,
+        power: PowerCfg,
     ) -> Self {
         let now = Instant::now();
         let w = weather_override.unwrap_or(initial_weather);
         let weather_state = WeatherState::new(w, scene.grades, DEFAULT_FADE_SECS);
         let time_warp = if time_override.is_some() { 0.0 } else { 1.0 };
+        let on_battery = power.on_battery != BatteryPolicy::Ignore && is_on_battery();
         App {
             scene,
             scene_path,
@@ -151,6 +158,9 @@ impl App {
             smooth_cycle,
             max_fps,
             smooth_fps: smooth_fps.max(1),
+            power,
+            on_battery,
+            last_power_check: now,
             time_warp,
             cycle_speed: 1.0,
             last_frame: None,
@@ -172,9 +182,16 @@ impl App {
 
     /// Advance animation clock (only when unpaused) and update weather target.
     pub fn tick(&mut self, now: Instant, latest_weather: Option<Weather>) {
+        if self.power.on_battery != BatteryPolicy::Ignore
+            && now.duration_since(self.last_power_check)
+                >= Duration::from_secs(self.power.check_interval_secs)
+        {
+            self.last_power_check = now;
+            self.on_battery = is_on_battery();
+        }
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
-        if !self.paused {
+        if !self.is_effectively_paused() {
             self.anim_t += dt * self.cycle_speed;
             if let Some(ref mut t) = self.time_override {
                 if self.time_warp != 0.0 {
@@ -186,6 +203,10 @@ impl App {
         if let Some(w) = target {
             self.weather_state.set_target(w, self.anim_t);
         }
+    }
+
+    pub fn is_effectively_paused(&self) -> bool {
+        self.paused || (self.on_battery && self.power.on_battery == BatteryPolicy::Pause)
     }
 
     pub fn step_time(&mut self, delta_secs: f64) {
@@ -229,18 +250,23 @@ impl App {
         (pal, grade)
     }
 
-    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode,
-    /// else `None` (discrete mode sleeps until the next cycle step).
+    /// Target FPS when animating: explicit `--fps`, else `smooth_fps` in smooth mode or slow pan,
+    /// capped to `battery_fps` when on battery with `BatteryPolicy::Throttle`.
     pub fn anim_fps_cap(&self) -> Option<u32> {
-        self.max_fps.or_else(|| {
+        let base = self.max_fps.or_else(|| {
             (self.smooth_cycle || (self.pan == PanMode::Slow && self.scale_mode == ScaleMode::Cover))
                 .then_some(self.smooth_fps)
-        })
+        });
+        if self.on_battery && self.power.on_battery == BatteryPolicy::Throttle {
+            Some(base.map_or(self.power.battery_fps, |f| f.min(self.power.battery_fps)))
+        } else {
+            base
+        }
     }
 
     /// Time until the next palette or grade change. `None` while paused.
     pub fn next_wait(&self) -> Option<Duration> {
-        if self.paused {
+        if self.is_effectively_paused() {
             return None;
         }
         let fading = self.weather_state.is_fading(self.anim_t);
@@ -250,7 +276,7 @@ impl App {
 
     /// True when palette, grade, or slow pan is actively changing.
     pub fn is_animating(&self) -> bool {
-        if self.paused {
+        if self.is_effectively_paused() {
             return false;
         }
         if self.time_warp > 1.0
@@ -451,6 +477,7 @@ mod tests {
             true,
             None,
             30,
+            PowerCfg::default(),
         );
         assert!(!app.is_animating());
 
@@ -470,9 +497,15 @@ mod tests {
             true,
             None,
             30,
+            PowerCfg::default(),
         );
         assert!(app_cyc.is_animating());
         app_cyc.paused = true;
+        assert!(!app_cyc.is_animating());
+        app_cyc.paused = false;
+        app_cyc.on_battery = true;
+        assert_eq!(app_cyc.anim_fps_cap(), Some(10));
+        app_cyc.power.on_battery = BatteryPolicy::Pause;
         assert!(!app_cyc.is_animating());
     }
 
@@ -494,6 +527,7 @@ mod tests {
             true,
             None,
             30,
+            PowerCfg::default(),
         );
         let pal = [[10u8, 20, 30]; 256];
         assert!(app.frame_if_changed(&pal, &Grade::IDENTITY, 0.5));

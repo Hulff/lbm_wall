@@ -183,7 +183,7 @@ impl WindowApp {
     }
 
     fn update_control_flow(&mut self, event_loop: &ActiveEventLoop) {
-        if self.app.paused {
+        if self.app.is_effectively_paused() {
             self.next_deadline = None;
             event_loop.set_control_flow(ControlFlow::Wait);
             return;

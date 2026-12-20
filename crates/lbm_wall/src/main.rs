@@ -250,6 +250,7 @@ fn run() -> Result<(), String> {
         cfg.render.smooth_cycle,
         max_fps,
         cfg.render.fps,
+        cfg.power,
     );
 
     if use_window {

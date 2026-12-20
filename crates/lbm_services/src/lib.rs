@@ -10,5 +10,6 @@ pub mod hysteresis;
 pub mod http;
 pub mod oklab;
 pub mod openmeteo;
+pub mod power;
 pub mod service;
 pub mod ukishima;

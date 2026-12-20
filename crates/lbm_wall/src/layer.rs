@@ -99,7 +99,7 @@ impl LayerApp {
         if let Some(tok) = self.timer_token.take() {
             self.loop_handle.remove(tok);
         }
-        if self.app.paused {
+        if self.app.is_effectively_paused() {
             return;
         }
         let wait = if self.app.is_animating() {
@@ -133,7 +133,7 @@ impl LayerApp {
     }
 
     fn maybe_draw(&mut self, qh: &QueueHandle<Self>) {
-        if !self.configured || !self.frame_ready || !self.draw_due || self.app.paused {
+        if !self.configured || !self.frame_ready || !self.draw_due || self.app.is_effectively_paused() {
             return;
         }
         if self.config.width == 0 || self.config.height == 0 {

@@ -68,6 +68,33 @@ impl Default for RenderCfg {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BatteryPolicy {
+    #[default]
+    Throttle,
+    Pause,
+    Ignore,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PowerCfg {
+    pub on_battery: BatteryPolicy,
+    pub battery_fps: u32,
+    pub check_interval_secs: u64,
+}
+
+impl Default for PowerCfg {
+    fn default() -> Self {
+        PowerCfg {
+            on_battery: BatteryPolicy::Throttle,
+            battery_fps: 10,
+            check_interval_secs: 30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -75,6 +102,7 @@ pub struct Config {
     pub weather: WeatherCfg,
     pub export: ExportCfg,
     pub render: RenderCfg,
+    pub power: PowerCfg,
 }
 
 impl Config {
@@ -89,6 +117,8 @@ impl Config {
         c.render.offset_y = if c.render.offset_y.is_finite() { c.render.offset_y.clamp(0.0, 1.0) } else { 0.5 };
         c.render.pan_period_secs =
             if c.render.pan_period_secs.is_finite() { c.render.pan_period_secs.max(10.0) } else { 600.0 };
+        c.power.battery_fps = c.power.battery_fps.clamp(1, 30);
+        c.power.check_interval_secs = c.power.check_interval_secs.max(5);
         if !(c.export.threshold.is_finite() && c.export.threshold >= 0.0) {
             c.export.threshold = ExportCfg::default().threshold;
         }
@@ -155,6 +185,13 @@ mod tests {
         assert_eq!(c.render.offset_y, 1.0);
         assert_eq!(c.render.filter, FilterMode::SharpBilinear);
         assert_eq!(c.render.fill, FillMode::Black);
+    }
+    #[test]
+    fn power_config() {
+        let c = Config::parse("[power]\non_battery = \"pause\"\nbattery_fps = 99\ncheck_interval_secs = 1\n").unwrap();
+        assert_eq!(c.power.on_battery, BatteryPolicy::Pause);
+        assert_eq!(c.power.battery_fps, 30);
+        assert_eq!(c.power.check_interval_secs, 5);
     }
     #[test]
     fn poll_minutes_clamped() {
