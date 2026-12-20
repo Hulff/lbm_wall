@@ -46,10 +46,12 @@ struct LayerApp {
     export: Option<ExportWorker>,
     last_export_check: Instant,
     loop_handle: LoopHandle<'static, LayerApp>,
+    qh: QueueHandle<LayerApp>,
     timer_token: Option<calloop::RegistrationToken>,
     configured: bool,
     frame_ready: bool,
     draw_due: bool,
+    last_draw: Option<Instant>,
     logical_w: u32,
     logical_h: u32,
     scale_factor: i32,
@@ -63,6 +65,7 @@ impl LayerApp {
         self.config.width = pw;
         self.config.height = ph;
         if pw > 0 && ph > 0 {
+            self.app.invalidate_frame();
             if let Some(surf) = &self.surface {
                 surf.configure(self.renderer.device(), &self.config);
             }
@@ -73,12 +76,34 @@ impl LayerApp {
         if let Some(tok) = self.timer_token.take() {
             self.loop_handle.remove(tok);
         }
-        let Some(wait) = self.app.next_wait() else { return };
+        if self.app.paused {
+            return;
+        }
+        let wait = if self.app.is_animating() {
+            if let Some(fps) = self.app.max_fps {
+                let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+                let elapsed = self.last_draw.map_or(interval, |t| t.elapsed());
+                if elapsed >= interval {
+                    self.draw_due = true;
+                    return;
+                }
+                interval - elapsed
+            } else {
+                // Wayland frame callback drives the clock when animating without cap.
+                self.draw_due = true;
+                return;
+            }
+        } else {
+            let Some(w) = self.app.next_wait() else { return };
+            w
+        };
         let token = self
             .loop_handle
             .insert_source(Timer::from_duration(wait), |_, _, state| {
                 state.timer_token = None;
                 state.draw_due = true;
+                let qh = state.qh.clone();
+                state.maybe_draw(&qh);
                 TimeoutAction::Drop
             })
             .ok();
@@ -98,56 +123,66 @@ impl LayerApp {
         self.app.tick(now, latest_w);
 
         let (pal, grade) = self.app.current_palette_and_grade();
-        self.renderer.upload_palette(&pal);
+        if self.app.frame_if_changed(&pal, &grade) {
+            self.renderer.upload_palette(&pal);
 
-        // Request the Wayland frame callback before presenting so the compositor
-        // gates future draws when the wallpaper is covered by a fullscreen window.
-        let wl_surface = self.layer.wl_surface();
-        wl_surface.frame(qh, wl_surface.clone());
-        self.frame_ready = false;
-        self.draw_due = false;
+            // Request the Wayland frame callback before presenting so the compositor
+            // gates future draws when the wallpaper is covered by a fullscreen window.
+            let wl_surface = self.layer.wl_surface();
+            wl_surface.frame(qh, wl_surface.clone());
+            self.frame_ready = false;
+            self.draw_due = false;
 
-        let mut need_reconfig = false;
-        if let Some(surf) = &self.surface {
-            match surf.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(tex) => {
-                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    self.renderer.render_to_view(
-                        &view,
-                        self.config.width,
-                        self.config.height,
-                        &grade,
-                        self.app.smooth_upscale,
-                        self.app.contain,
-                    );
-                    self.renderer.queue().present(tex);
-                    self.app.frames += 1;
-                }
-                wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    self.renderer.render_to_view(
-                        &view,
-                        self.config.width,
-                        self.config.height,
-                        &grade,
-                        self.app.smooth_upscale,
-                        self.app.contain,
-                    );
-                    self.renderer.queue().present(tex);
-                    self.app.frames += 1;
-                    need_reconfig = true;
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    need_reconfig = true;
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    eprintln!("wgpu surface validation error");
+            let mut need_reconfig = false;
+            if let Some(surf) = &self.surface {
+                match surf.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(tex) => {
+                        let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                        self.renderer.render_to_view(
+                            &view,
+                            self.config.width,
+                            self.config.height,
+                            &grade,
+                            self.app.smooth_upscale,
+                            self.app.contain,
+                        );
+                        self.renderer.queue().present(tex);
+                        self.app.frames += 1;
+                        self.last_draw = Some(Instant::now());
+                    }
+                    wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
+                        let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                        self.renderer.render_to_view(
+                            &view,
+                            self.config.width,
+                            self.config.height,
+                            &grade,
+                            self.app.smooth_upscale,
+                            self.app.contain,
+                        );
+                        self.renderer.queue().present(tex);
+                        self.app.frames += 1;
+                        self.last_draw = Some(Instant::now());
+                        need_reconfig = true;
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        self.app.invalidate_frame();
+                        need_reconfig = true;
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                        self.app.invalidate_frame();
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        eprintln!("wgpu surface validation error");
+                    }
                 }
             }
-        }
-        if need_reconfig {
-            self.reconfigure();
+            if need_reconfig {
+                self.reconfigure();
+            }
+        } else {
+            self.draw_due = false;
+            self.last_draw = Some(now);
         }
 
         if let Some(ew) = &self.export {
@@ -222,6 +257,9 @@ impl CompositorHandler for LayerApp {
     ) {
         self.frame_ready = true;
         self.app.visible = true;
+        if self.app.is_animating() && self.app.max_fps.is_none() {
+            self.draw_due = true;
+        }
         self.maybe_draw(qh);
     }
 
@@ -398,10 +436,12 @@ pub fn run(
         export,
         last_export_check: Instant::now() - Duration::from_secs(120),
         loop_handle,
+        qh: qh.clone(),
         timer_token: None,
         configured: false,
         frame_ready: false,
         draw_due: true,
+        last_draw: None,
         logical_w: 0,
         logical_h: 0,
         scale_factor: 1,

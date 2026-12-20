@@ -31,6 +31,7 @@ struct WindowApp {
     stats: Stats,
     show_stats: bool,
     last_title_update: Instant,
+    next_deadline: Option<Instant>,
 }
 
 impl WindowApp {
@@ -83,45 +84,52 @@ impl WindowApp {
         }
 
         let (pal, grade) = self.app.current_palette_and_grade();
-        gpu.renderer.upload_palette(&pal);
+        if self.app.frame_if_changed(&pal, &grade) {
+            gpu.renderer.upload_palette(&pal);
 
-        match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(tex) => {
-                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                gpu.renderer.render_to_view(
-                    &view,
-                    gpu.config.width,
-                    gpu.config.height,
-                    &grade,
-                    self.app.smooth_upscale,
-                    self.app.contain,
-                );
-                gpu.renderer.queue().present(tex);
-                self.app.frames += 1;
-                self.stats.record_draw(Instant::now(), now.elapsed());
+            match gpu.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(tex) => {
+                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    gpu.renderer.render_to_view(
+                        &view,
+                        gpu.config.width,
+                        gpu.config.height,
+                        &grade,
+                        self.app.smooth_upscale,
+                        self.app.contain,
+                    );
+                    gpu.renderer.queue().present(tex);
+                    self.app.frames += 1;
+                    self.stats.record_draw(Instant::now(), now.elapsed());
+                }
+                wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
+                    let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    gpu.renderer.render_to_view(
+                        &view,
+                        gpu.config.width,
+                        gpu.config.height,
+                        &grade,
+                        self.app.smooth_upscale,
+                        self.app.contain,
+                    );
+                    gpu.renderer.queue().present(tex);
+                    self.app.frames += 1;
+                    self.stats.record_draw(Instant::now(), now.elapsed());
+                    gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    self.app.invalidate_frame();
+                    gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    self.app.invalidate_frame();
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    eprintln!("wgpu surface validation error");
+                }
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                gpu.renderer.render_to_view(
-                    &view,
-                    gpu.config.width,
-                    gpu.config.height,
-                    &grade,
-                    self.app.smooth_upscale,
-                    self.app.contain,
-                );
-                gpu.renderer.queue().present(tex);
-                self.app.frames += 1;
-                self.stats.record_draw(Instant::now(), now.elapsed());
-                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
-            wgpu::CurrentSurfaceTexture::Validation => {
-                eprintln!("wgpu surface validation error");
-            }
+        } else {
+            self.stats.frames_skipped += 1;
         }
 
         if let Some(ew) = &self.export {
@@ -138,10 +146,32 @@ impl WindowApp {
         self.refresh_title(false);
     }
 
-    fn update_control_flow(&self, event_loop: &ActiveEventLoop) {
-        if let Some(wait) = self.app.next_wait() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
+    fn update_control_flow(&mut self, event_loop: &ActiveEventLoop) {
+        if self.app.paused {
+            self.next_deadline = None;
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        if self.app.is_animating() {
+            if let Some(fps) = self.app.max_fps {
+                let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+                let deadline = Instant::now() + interval;
+                self.next_deadline = Some(deadline);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else {
+                // VSync-driven when animating without an explicit FPS cap.
+                self.next_deadline = None;
+                event_loop.set_control_flow(ControlFlow::Wait);
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
+        } else if let Some(wait) = self.app.next_wait() {
+            let deadline = Instant::now() + wait;
+            self.next_deadline = Some(deadline);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         } else {
+            self.next_deadline = None;
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
@@ -203,10 +233,27 @@ impl ApplicationHandler<()> for WindowApp {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         self.stats.wakeups += 1;
         self.drain_control(event_loop);
-        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
-            if let Some(gpu) = &self.gpu {
-                gpu.window.request_redraw();
+        match cause {
+            winit::event::StartCause::ResumeTimeReached { .. } => {
+                self.next_deadline = None;
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
             }
+            winit::event::StartCause::WaitCancelled { requested_resume, .. } => {
+                if let Some(deadline) = requested_resume.or(self.next_deadline) {
+                    if deadline <= Instant::now() {
+                        self.next_deadline = None;
+                        if let Some(gpu) = &self.gpu {
+                            gpu.window.request_redraw();
+                        }
+                    } else {
+                        self.next_deadline = Some(deadline);
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -223,6 +270,7 @@ impl ApplicationHandler<()> for WindowApp {
                     gpu.config.width = size.width;
                     gpu.config.height = size.height;
                     if size.width > 0 && size.height > 0 {
+                        self.app.invalidate_frame();
                         gpu.surface.configure(gpu.renderer.device(), &gpu.config);
                         gpu.window.request_redraw();
                     }
@@ -308,6 +356,7 @@ pub fn run(
         stats: Stats::new(now),
         show_stats,
         last_title_update: now - Duration::from_secs(1),
+        next_deadline: None,
     };
     let res = event_loop.run_app(&mut state).map_err(|e| format!("event loop: {e}"));
     if state.show_stats {

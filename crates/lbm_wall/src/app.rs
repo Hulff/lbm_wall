@@ -4,6 +4,7 @@ use crate::control::Cmd;
 use lbm_core::{
     crossfade::DEFAULT_FADE_SECS,
     schedule::next_change,
+    time::palette_pair,
     Grade, Scene, Weather, WeatherState, DAY, DEFAULT_BLEND_WINDOW,
 };
 use std::collections::VecDeque;
@@ -88,10 +89,13 @@ pub struct App {
     pub weather_override: Option<Weather>,
     pub smooth_upscale: bool,
     pub contain: bool,
+    pub max_fps: Option<u32>,
+    last_frame: Option<(Vec<[u8; 3]>, Grade, bool, bool)>,
     tz_offset_secs: i64,
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         scene: Scene,
         scene_path: PathBuf,
@@ -100,6 +104,7 @@ impl App {
         weather_override: Option<Weather>,
         smooth_upscale: bool,
         contain: bool,
+        max_fps: Option<u32>,
     ) -> Self {
         let now = Instant::now();
         let w = weather_override.unwrap_or(initial_weather);
@@ -119,6 +124,8 @@ impl App {
             weather_override,
             smooth_upscale,
             contain,
+            max_fps,
+            last_frame: None,
             tz_offset_secs: local_tz_offset_secs(),
         }
     }
@@ -164,12 +171,48 @@ impl App {
         Some(Duration::from_secs_f64(secs))
     }
 
+    /// True when palette or grade is actively changing (cycles, time blend, or weather fade).
+    pub fn is_animating(&self) -> bool {
+        if self.paused {
+            return false;
+        }
+        if self.weather_state.is_fading(self.anim_t) {
+            return true;
+        }
+        let pair = palette_pair(self.secs_of_day(), &self.scene.timeline, self.blend_window);
+        if pair.blend > 0.0 {
+            return true;
+        }
+        let pal = &self.scene.palettes[pair.a];
+        pal.cycles.iter().any(|c| c.rate > 0 && c.high > c.low && c.low >= 0)
+    }
+
+    /// Returns true if this frame differs from the last presented one (and records it).
+    pub fn frame_if_changed(&mut self, pal: &[[u8; 3]], grade: &Grade) -> bool {
+        if let Some((ref lp, ref lg, ls, lc)) = self.last_frame {
+            if lp.as_slice() == pal
+                && *lg == *grade
+                && ls == self.smooth_upscale
+                && lc == self.contain
+            {
+                return false;
+            }
+        }
+        self.last_frame = Some((pal.to_vec(), *grade, self.smooth_upscale, self.contain));
+        true
+    }
+
+    pub fn invalidate_frame(&mut self) {
+        self.last_frame = None;
+    }
+
     pub fn set_scene(&mut self, path: PathBuf) -> Result<(), String> {
         let scene = Scene::load(&path).map_err(|e| format!("{e}"))?;
         let target = self.weather_state.target();
         self.weather_state = WeatherState::new(target, scene.grades, DEFAULT_FADE_SECS);
         self.scene = scene;
         self.scene_path = path;
+        self.last_frame = None;
         Ok(())
     }
 
@@ -246,5 +289,69 @@ mod tests {
         assert_eq!(parse_tz_offset("-0300"), Some(-10800));
         assert_eq!(parse_tz_offset("+0530"), Some(19800));
         assert_eq!(parse_tz_offset("bad"), None);
+    }
+
+    fn dummy_scene(cycles: Vec<lbm_core::Cycle>) -> Scene {
+        use lbm_core::{bundle::Palette, GradeSet};
+        let pal = Palette { name: "base".into(), colors: vec![[1, 2, 3]; 256], cycles };
+        let g = Grade::IDENTITY;
+        Scene {
+            name: "t".into(),
+            width: 1,
+            height: 1,
+            indices: vec![0],
+            palettes: vec![pal],
+            timeline: vec![],
+            grades: GradeSet { clear: g, cloudy: g, rain: g },
+            hist: vec![1; 256],
+        }
+    }
+
+    #[test]
+    fn is_animating_respects_pause_and_cycles() {
+        let app = App::new(
+            dummy_scene(vec![]),
+            PathBuf::from("."),
+            Weather::Clear,
+            Some(0.0),
+            None,
+            true,
+            false,
+            None,
+        );
+        assert!(!app.is_animating());
+
+        let mut app_cyc = App::new(
+            dummy_scene(vec![lbm_core::Cycle { rate: 280, flags: 0, low: 0, high: 3 }]),
+            PathBuf::from("."),
+            Weather::Clear,
+            Some(0.0),
+            None,
+            true,
+            false,
+            None,
+        );
+        assert!(app_cyc.is_animating());
+        app_cyc.paused = true;
+        assert!(!app_cyc.is_animating());
+    }
+
+    #[test]
+    fn duplicate_frame_skipped() {
+        let app = App::new(
+            dummy_scene(vec![]),
+            PathBuf::from("."),
+            Weather::Clear,
+            Some(0.0),
+            None,
+            true,
+            false,
+            None,
+        );
+        let pal = vec![[10u8, 20, 30]; 256];
+        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
+        assert!(!app.frame_if_changed(&pal, &Grade::IDENTITY));
+        app.smooth_upscale = false;
+        assert!(app.frame_if_changed(&pal, &Grade::IDENTITY));
     }
 }

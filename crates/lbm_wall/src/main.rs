@@ -17,7 +17,7 @@ use std::time::Duration;
 use workers::{ExportWorker, WeatherWorker};
 
 const USAGE: &str = "\
-lbm_wall [--window] [--stats] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
+lbm_wall [--window] [--stats] [--fps N] [--config PATH] [--socket PATH] [--time HH:MM] [--weather clear|cloudy|rain] [--nearest] [--contain] [BUNDLE_DIR]
 lbm_wall ctl [--socket PATH] <status|pause|resume|quit|set-scene PATH>
 ";
 
@@ -70,6 +70,7 @@ fn run() -> Result<(), String> {
 
     let mut use_window = false;
     let mut show_stats = false;
+    let mut max_fps: Option<u32> = None;
     let mut config_path = Config::default_path();
     let mut socket_path = default_socket_path();
     let mut time_override = None;
@@ -86,6 +87,14 @@ fn run() -> Result<(), String> {
             }
             "--window" => use_window = true,
             "--stats" => show_stats = true,
+            "--fps" => {
+                let v: u32 = args
+                    .next()
+                    .ok_or("--fps requires a number")?
+                    .parse()
+                    .map_err(|_| "invalid --fps number")?;
+                max_fps = Some(v.max(1));
+            }
             "--nearest" => smooth = false,
             "--contain" => contain = true,
             "--config" => {
@@ -141,6 +150,7 @@ fn run() -> Result<(), String> {
         weather_override,
         smooth,
         contain,
+        max_fps,
     );
 
     if use_window {
