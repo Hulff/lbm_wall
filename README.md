@@ -125,8 +125,9 @@ Build: `cargo build --offline --release -p lbm_wall`
 Preview window (works on any desktop):
 
 ```bash
-target/release/lbm_wall --window bundles/may
-# Keys: Space pause, Left/Right time ±30m, W weather, N smooth/nearest, Q/Esc quit
+target/release/lbm_wall --window --stats bundles/may
+# Keys: Space pause | Left/Right ±30m (Shift ±5m) | Up/Down time warp | [ ] cycle speed
+#       1 clear, 2 cloudy, 3 rain, 0 auto, W cycle weather | B smooth/discrete cycle | N upscale | Q/Esc quit
 ```
 
 Wallpaper mode on Hyprland (wlr-layer-shell):

@@ -11,7 +11,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 struct GpuState {
@@ -32,6 +32,7 @@ struct WindowApp {
     show_stats: bool,
     last_title_update: Instant,
     next_deadline: Option<Instant>,
+    modifiers: ModifiersState,
 }
 
 impl WindowApp {
@@ -46,10 +47,24 @@ impl WindowApp {
         let (hh, mm) = (secs / 3600, (secs % 3600) / 60);
         let (fps, ms) = self.stats.fps_and_ms();
         let mode = if self.app.smooth_cycle { "suave" } else { "discreto" };
+        let wx = if self.app.weather_override.is_none() {
+            format!("{}(auto)", self.app.weather_name())
+        } else {
+            self.app.weather_name().to_string()
+        };
+        let warp = if (self.app.time_warp - 1.0).abs() > 1e-6 {
+            format!(" | {}x", self.app.time_warp)
+        } else {
+            String::new()
+        };
+        let spd = if (self.app.cycle_speed - 1.0).abs() > 1e-6 {
+            format!(" | cyc {}x", self.app.cycle_speed)
+        } else {
+            String::new()
+        };
         let paused = if self.app.paused { " | PAUSED" } else { "" };
         let title = format!(
-            "lbm_wall | {hh:02}:{mm:02} | {} | {mode} | {fps:.1} fps ({ms:.2} ms){paused}",
-            self.app.weather_name()
+            "lbm_wall | {hh:02}:{mm:02}{warp} | {wx} | {mode}{spd} | {fps:.1} fps ({ms:.2} ms){paused}"
         );
         gpu.window.set_title(&title);
     }
@@ -282,8 +297,12 @@ impl ApplicationHandler<()> for WindowApp {
                 self.draw();
                 self.update_control_flow(event_loop);
             }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mut redraw = true;
+                let step = if self.modifiers.shift_key() { 300.0 } else { 1800.0 };
                 match &event.logical_key {
                     Key::Named(NamedKey::Space) => {
                         self.app.paused = !self.app.paused;
@@ -295,14 +314,10 @@ impl ApplicationHandler<()> for WindowApp {
                         event_loop.exit();
                         return;
                     }
-                    Key::Named(NamedKey::ArrowRight) => {
-                        let base = self.app.time_override.unwrap_or_else(|| self.app.secs_of_day());
-                        self.app.time_override = Some((base + 1800.0).rem_euclid(86400.0));
-                    }
-                    Key::Named(NamedKey::ArrowLeft) => {
-                        let base = self.app.time_override.unwrap_or_else(|| self.app.secs_of_day());
-                        self.app.time_override = Some((base - 1800.0).rem_euclid(86400.0));
-                    }
+                    Key::Named(NamedKey::ArrowRight) => self.app.step_time(step),
+                    Key::Named(NamedKey::ArrowLeft) => self.app.step_time(-step),
+                    Key::Named(NamedKey::ArrowUp) => self.app.warp_up(),
+                    Key::Named(NamedKey::ArrowDown) => self.app.warp_down(),
                     Key::Character(c) if c.eq_ignore_ascii_case("q") => {
                         event_loop.exit();
                         return;
@@ -315,6 +330,12 @@ impl ApplicationHandler<()> for WindowApp {
                             Some(Weather::Rain) => None,
                         };
                     }
+                    Key::Character(c) if c == "1" => self.app.weather_override = Some(Weather::Clear),
+                    Key::Character(c) if c == "2" => self.app.weather_override = Some(Weather::Cloudy),
+                    Key::Character(c) if c == "3" => self.app.weather_override = Some(Weather::Rain),
+                    Key::Character(c) if c == "0" => self.app.weather_override = None,
+                    Key::Character(c) if c == "[" => self.app.speed_down(),
+                    Key::Character(c) if c == "]" => self.app.speed_up(),
                     Key::Character(c) if c.eq_ignore_ascii_case("n") => {
                         self.app.smooth_upscale = !self.app.smooth_upscale;
                     }
@@ -363,6 +384,7 @@ pub fn run(
         show_stats,
         last_title_update: now - Duration::from_secs(1),
         next_deadline: None,
+        modifiers: ModifiersState::empty(),
     };
     let res = event_loop.run_app(&mut state).map_err(|e| format!("event loop: {e}"));
     if state.show_stats {

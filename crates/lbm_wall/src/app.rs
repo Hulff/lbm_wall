@@ -92,6 +92,8 @@ pub struct App {
     pub contain: bool,
     pub max_fps: Option<u32>,
     pub smooth_fps: u32,
+    pub time_warp: f64,
+    pub cycle_speed: f64,
     last_frame: Option<(Colors, Grade, bool, bool)>,
     tz_offset_secs: i64,
 }
@@ -113,6 +115,7 @@ impl App {
         let now = Instant::now();
         let w = weather_override.unwrap_or(initial_weather);
         let weather_state = WeatherState::new(w, scene.grades, DEFAULT_FADE_SECS);
+        let time_warp = if time_override.is_some() { 0.0 } else { 1.0 };
         App {
             scene,
             scene_path,
@@ -131,6 +134,8 @@ impl App {
             contain,
             max_fps,
             smooth_fps: smooth_fps.max(1),
+            time_warp,
+            cycle_speed: 1.0,
             last_frame: None,
             tz_offset_secs: local_tz_offset_secs(),
         }
@@ -153,12 +158,47 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         if !self.paused {
-            self.anim_t += dt;
+            self.anim_t += dt * self.cycle_speed;
+            if let Some(ref mut t) = self.time_override {
+                if self.time_warp != 0.0 {
+                    *t = (*t + dt * self.time_warp).rem_euclid(DAY as f64);
+                }
+            }
         }
         let target = self.weather_override.or(latest_weather);
         if let Some(w) = target {
             self.weather_state.set_target(w, self.anim_t);
         }
+    }
+
+    pub fn step_time(&mut self, delta_secs: f64) {
+        let base = self.time_override.unwrap_or_else(|| self.secs_of_day());
+        self.time_override = Some((base + delta_secs).rem_euclid(DAY as f64));
+        if self.time_warp == 1.0 {
+            self.time_warp = 0.0;
+        }
+    }
+
+    pub fn warp_up(&mut self) {
+        if self.time_override.is_none() {
+            self.time_override = Some(self.secs_of_day());
+        }
+        self.time_warp = if self.time_warp <= 1.0 { 60.0 } else { (self.time_warp * 2.0).min(14400.0) };
+    }
+
+    pub fn warp_down(&mut self) {
+        if self.time_override.is_none() {
+            self.time_override = Some(self.secs_of_day());
+        }
+        self.time_warp = if self.time_warp > 1.0 { self.time_warp / 2.0 } else { 0.0 };
+    }
+
+    pub fn speed_up(&mut self) {
+        self.cycle_speed = (self.cycle_speed * 2.0).min(8.0);
+    }
+
+    pub fn speed_down(&mut self) {
+        self.cycle_speed = (self.cycle_speed / 2.0).max(0.125);
     }
 
     pub fn current_palette_and_grade(&self) -> (Colors, Grade) {
@@ -185,7 +225,7 @@ impl App {
         }
         let fading = self.weather_state.is_fading(self.anim_t);
         let secs = next_change(&self.scene, self.secs_of_day(), self.anim_t, self.blend_window, fading);
-        Some(Duration::from_secs_f64(secs))
+        Some(Duration::from_secs_f64((secs / self.cycle_speed.max(0.125)).max(0.001)))
     }
 
     /// True when palette or grade is actively changing (cycles, time blend, or weather fade).
@@ -193,7 +233,7 @@ impl App {
         if self.paused {
             return false;
         }
-        if self.weather_state.is_fading(self.anim_t) {
+        if self.time_warp > 1.0 || self.weather_state.is_fading(self.anim_t) {
             return true;
         }
         let pair = palette_pair(self.secs_of_day(), &self.scene.timeline, self.blend_window);
