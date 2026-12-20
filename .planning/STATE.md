@@ -1,7 +1,7 @@
 # State
 
 ## Position
-Phase 5 complete (battery mode, multi-monitor layer-shell, optional rain overlay, README, `config.example.toml`, zero clippy warnings on `lbm_core` and `lbm_wall`). Next: Phase 6 (Ukishima integration).
+Phase 6 complete (`lbm_wall` CLI helpers + `thumb`, Ukishima `feature/lbm_wall` branch with `lbm` filter section, `wallpaper.sh` `sync_lbms()`, `Flags.qml`, `Walls.qml`, `Wallpaper.qml` contextual controls). All planned phases 0–6 complete.
 
 ## Decisions
 - Phase 0 verified by user: preview works on a real scene.
