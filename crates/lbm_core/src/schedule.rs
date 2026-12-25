@@ -31,10 +31,10 @@ pub fn next_change(scene: &Scene, secs: f64, t: f64, window: f64, weather_fading
         wait = wait.min(SMOOTH_TICK);
     }
     let pair = palette_pair(secs, &scene.timeline, window);
-    if pair.blend > 0.0 {
+    if pair.blend > 0.0 || (window > 0.0 && pair.a != pair.b) {
         wait = wait.min(SMOOTH_TICK);
     } else if !scene.timeline.is_empty() {
-        // Time until the next timeline entry (or the start of its blend window).
+        // Time until the next timeline entry (end of hold segment or disabled blend).
         let day = crate::time::DAY as f64;
         let s = secs.rem_euclid(day);
         let next = scene
@@ -44,9 +44,6 @@ pub fn next_change(scene: &Scene, secs: f64, t: f64, window: f64, weather_fading
             .map(|e| if e > s { e - s } else { e + day - s })
             .fold(f64::MAX, f64::min);
         wait = wait.min(next);
-        if window > 0.0 && next > window {
-            wait = wait.min(next - window);
-        }
     }
     let pal = &scene.palettes[if pair.blend >= 0.5 { pair.b } else { pair.a }];
     if let Some(c) = next_cycle_step(&pal.cycles, t) {
@@ -105,20 +102,22 @@ mod tests {
     }
     #[test]
     fn idle_night_long_wait_capped() {
-        let s = scene(vec![], vec![(0, 1), (43200, 2)]);
+        let s = scene(vec![], vec![(0, 1), (18060, 1), (21600, 2)]);
         let w = next_change(&s, 1000.0, 0.0, 600.0, false);
         assert_eq!(w, MAX_WAIT);
     }
     #[test]
-    fn wakes_at_blend_window_start() {
-        let s = scene(vec![], vec![(0, 1), (3600, 2)]);
-        // 30 s before the blend window opens (3600 - 600 = 3000)
+    fn wakes_at_hold_end() {
+        let s = scene(vec![], vec![(0, 1), (3000, 1), (3600, 2)]);
+        // 30 s before hold ends at 3000 -> wakes at 3000
         let w = next_change(&s, 2970.0, 0.0, 600.0, false);
         assert!((w - 30.0).abs() < 1e-9);
     }
     #[test]
     fn blending_ticks_every_second() {
         let s = scene(vec![], vec![(0, 1), (3600, 2)]);
+        assert_eq!(next_change(&s, 0.0, 0.0, 600.0, false), SMOOTH_TICK);
+        assert_eq!(next_change(&s, 1800.0, 0.0, 600.0, false), SMOOTH_TICK);
         assert_eq!(next_change(&s, 3300.0, 0.0, 600.0, false), SMOOTH_TICK);
     }
     #[test]

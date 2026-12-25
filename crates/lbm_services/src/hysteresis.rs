@@ -62,7 +62,10 @@ impl ExportGate {
     pub fn check(&mut self, colors: &[Lab], bucket: Bucket, now: f64) -> Option<Reason> {
         let reason = match &self.last {
             None => Some(Reason::First),
-            Some((_, _, at)) if now - at < self.min_interval => None,
+            Some((_, _, at)) if {
+                let elapsed = if now >= *at { now - *at } else { (now + 86400.0) - *at };
+                elapsed < self.min_interval
+            } => None,
             Some((_, b, _)) if *b != bucket => Some(Reason::Bucket),
             Some((old, _, _)) if set_distance(old, colors) > self.threshold => Some(Reason::Color),
             _ => None,
@@ -134,5 +137,12 @@ mod tests {
         assert_eq!(time_bucket(12.0 * 3600.0), TimeBucket::Day);
         assert_eq!(time_bucket(18.0 * 3600.0), TimeBucket::Dusk);
         assert_eq!(time_bucket(23.0 * 3600.0), TimeBucket::Night);
+    }
+    #[test]
+    fn midnight_wrap_respects_min_interval() {
+        let mut g = ExportGate::new(0.05, 900.0);
+        g.check(&set(0.5), B, 86100.0); // 23:55
+        assert_eq!(g.check(&set(0.9), B, 120.0), None); // 00:02 (420s < 900s)
+        assert_eq!(g.check(&set(0.9), B, 700.0), Some(Reason::Color)); // 00:11:40 (1000s >= 900s)
     }
 }

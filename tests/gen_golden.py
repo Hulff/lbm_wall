@@ -15,7 +15,7 @@ scene = load(bundle)
 window = 600
 eng = Engine(scene, window)
 
-secs_list = {0, 43200, 86399}
+secs_list = {0, 10000, 19560, 43200, 45300, 59400, 66600, 86399}
 for s, _ in scene.timeline[:: max(1, len(scene.timeline) // 6)]:
     secs_list |= {s - 300, s - 1, s, s + 1}
 secs_list = sorted(x % 86400 for x in secs_list)

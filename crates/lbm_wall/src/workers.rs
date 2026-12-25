@@ -117,11 +117,12 @@ impl ExportWorker {
         let (tx, rx) = mpsc::channel::<ExportRequest>();
         let thread = thread::spawn(move || {
             let mut gate = ExportGate::new(threshold, min_interval_secs);
+            let started = std::time::Instant::now();
             while let Ok(req) = rx.recv() {
                 let dom = dominant_colors(&req.stable_palette, &req.hist, 8);
                 let labs: Vec<_> = dom.iter().map(|d| d.lab).collect();
                 let bucket = Bucket { time: time_bucket(req.secs), weather: req.weather };
-                if gate.check(&labs, bucket, req.secs).is_some() {
+                if gate.check(&labs, bucket, started.elapsed().as_secs_f64()).is_some() {
                     let rgb: Vec<u8> = req
                         .indices
                         .iter()

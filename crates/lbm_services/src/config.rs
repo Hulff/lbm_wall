@@ -34,7 +34,7 @@ pub struct ExportCfg {
 
 impl Default for ExportCfg {
     fn default() -> Self {
-        ExportCfg { dir: "~/.cache/lbm_wall".into(), min_interval_minutes: 10, threshold: 0.08, on_change_hook: None }
+        ExportCfg { dir: "~/.cache/lbm_wall".into(), min_interval_minutes: 15, threshold: 0.055, on_change_hook: None }
     }
 }
 
@@ -170,7 +170,7 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c, Config::default());
         assert_eq!(c.weather.source, "auto");
-        assert_eq!(c.export.min_interval_minutes, 10);
+        assert_eq!(c.export.min_interval_minutes, 15);
         assert!(c.render.smooth_cycle);
         assert_eq!(c.render.fps, 30);
     }

@@ -18,7 +18,8 @@ pub use grade::{Grade, GradeSet};
 pub use time::{palette_pair, PalettePair, DAY};
 pub use weather::{from_wmo, Weather, WeatherSource};
 
-/// Default window (seconds) before a timeline entry in which palettes blend.
+/// Non-zero sentinel enabling continuous linear `[s0, s1]` timeline blending
+/// in `palette_pair` (kept for API compatibility; `<= 0.0` disables blending).
 pub const DEFAULT_BLEND_WINDOW: f64 = 600.0;
 
 /// 256-entry RGB palette (stack-allocated, zero heap allocations per frame).

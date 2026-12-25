@@ -115,13 +115,24 @@ def scene_from_dict(o, name):
     if "base" in o:  # Living Worlds scene
         b = o["base"]
         px = np.array(b["pixels"], np.uint8).reshape(b["height"], b["width"])
-        pals = {
-            k: Pal(v["colors"], _cyc(v.get("cycles")))
-            for k, v in o.get("palettes", {}).items()
-        }
-        return Scene(
-            name, px, Pal(b["colors"], _cyc(b.get("cycles"))), pals, o.get("timeline")
+        base_pal = Pal(b["colors"], _cyc(b.get("cycles")))
+        # Timeline palettes often use Mac QuickDraw CLUT convention (0=white, 255=black),
+        # whereas base.colors and pixels follow PC DeluxePaint (0=black, 255=white).
+        inv_base = (base_pal.colors[0].tolist() == [0, 0, 0]) and (
+            base_pal.colors[255].tolist() == [255, 255, 255]
         )
+        pals = {}
+        for k, v in o.get("palettes", {}).items():
+            pal = Pal(v["colors"], _cyc(v.get("cycles")))
+            if (
+                inv_base
+                and pal.colors[0].tolist() == [255, 255, 255]
+                and pal.colors[255].tolist() == [0, 0, 0]
+            ):
+                pal.colors[0] = base_pal.colors[0]
+                pal.colors[255] = base_pal.colors[255]
+            pals[k] = pal
+        return Scene(name, px, base_pal, pals, o.get("timeline"))
     px = np.array(o["pixels"], np.uint8).reshape(
         o["height"], o["width"]
     )  # lbmtool json
@@ -184,7 +195,7 @@ class Engine:
         else:
             (s0, n0), j = tl[i], (i + 1) % len(tl)
         s1, n1 = tl[j]
-        if s1 <= secs:
+        if s1 < s0:
             s1 += DAY
         return s0, n0, s1, n1
 
@@ -193,13 +204,15 @@ class Engine:
         if not self.tl:
             return self.s.base.colors, self.s.base.cycles, "base"
         secs %= DAY
-        _, n0, s1, n1 = self._bracket(secs)
+        s0, n0, s1, n1 = self._bracket(secs)
         p0 = self.s.palettes[n0]
-        if self.blend > 0 and n0 != n1 and s1 - secs < self.blend:
-            f = 1.0 - (s1 - secs) / self.blend
-            p1 = self.s.palettes[n1]
-            col = np.rint(p0.colors * (1 - f) + p1.colors * f).astype(np.uint8)
-            return col, (p1 if f >= 0.5 else p0).cycles, f"{n0}>{n1} {f:.0%}"
+        span = s1 - s0
+        if self.blend > 0 and n0 != n1 and span > 0:
+            f = min(max((secs - s0) / span, 0.0), 1.0)
+            if f > 0.0:
+                p1 = self.s.palettes[n1]
+                col = np.rint(p0.colors * (1 - f) + p1.colors * f).astype(np.uint8)
+                return col, (p1 if f >= 0.5 else p0).cycles, f"{n0}>{n1} {f:.0%}"
         return p0.colors, p0.cycles, n0
 
     def palette(self, secs=0.0, t=0.0):
