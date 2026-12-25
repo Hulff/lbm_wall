@@ -1,5 +1,10 @@
 bundles/
 __pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
 target/
 crates/lbm_core/tests/golden.json
 lbm_js/
+.planning/

@@ -2,7 +2,11 @@
 name = "lbm_services"
 version = "0.1.0"
 edition = "2021"
-description = "Weather polling and theme export for lbm_wall"
+description = "Weather polling, OKLab palette extraction, theme export, and power monitoring for lbm_wall"
+license = "MIT"
+repository = "https://github.com/Hulff/lbm_wall"
+keywords = ["weather", "oklab", "palette", "wallpaper"]
+categories = ["multimedia::images", "os::linux-apis"]
 
 [dependencies]
 lbm_core = { path = "../lbm_core" }

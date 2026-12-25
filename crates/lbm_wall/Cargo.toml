@@ -2,7 +2,12 @@
 name = "lbm_wall"
 version = "0.1.0"
 edition = "2021"
-description = "GPU-rendered Living Worlds live wallpaper for Wayland/Hyprland"
+description = "GPU-rendered Living Worlds color-cycling live wallpaper for Wayland (wlr-layer-shell)"
+license = "MIT"
+repository = "https://github.com/Hulff/lbm_wall"
+readme = "../../README.md"
+keywords = ["wayland", "hyprland", "wallpaper", "wgpu", "pixel-art"]
+categories = ["graphics", "multimedia::images"]
 
 [dependencies]
 lbm_core = { path = "../lbm_core" }

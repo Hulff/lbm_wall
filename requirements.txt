@@ -1,0 +1,3 @@
+# Scene converter dependencies (scene2bundle.py, scripts/sync_bundles.py)
+numpy>=1.24
+json5>=0.9

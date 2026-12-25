@@ -2,7 +2,11 @@
 name = "lbm_core"
 version = "0.1.0"
 edition = "2021"
-description = "Headless core for lbm_wall: time, weather, blend, cycle stepping"
+description = "Headless color-cycling, time-of-day blending, weather grading, and framing core for lbm_wall"
+license = "MIT"
+repository = "https://github.com/Hulff/lbm_wall"
+keywords = ["color-cycling", "pixel-art", "palette", "wallpaper"]
+categories = ["graphics", "multimedia::images"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

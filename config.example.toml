@@ -1,6 +1,7 @@
 # lbm_wall configuration (~/.config/lbm_wall/config.toml)
 
-scene = "~/repos/lbm_wall/bundles/may"
+# Path to your converted scene bundle directory (supports leading ~/)
+scene = "~/lbm_wall/bundles/may"
 
 [weather]
 # "auto" (Ukishima cache if fresh, else Open-Meteo), "ukishima", "openmeteo", or "off"
@@ -13,8 +14,8 @@ max_cache_age_minutes = 60
 
 [export]
 dir = "~/.cache/lbm_wall"
-min_interval_minutes = 10
-threshold = 0.08
+min_interval_minutes = 15
+threshold = 0.055
 # Optional shell command run after an export (receives $LBM_PNG and $LBM_PALETTE)
 # on_change_hook = "wallust run \"$LBM_PNG\""
 
