@@ -14,12 +14,21 @@ pub struct WeatherState {
     from_rain: f32,
     start: f64,
     duration: f64,
+    default_duration: f64,
 }
 
 impl WeatherState {
     pub fn new(initial: Weather, grades: GradeSet, duration: f64) -> Self {
         let from_rain = if initial == Weather::Rain { 1.0 } else { 0.0 };
-        WeatherState { from: grades.get(initial), from_rain, grades, target: initial, start: 0.0, duration }
+        WeatherState {
+            from: grades.get(initial),
+            from_rain,
+            grades,
+            target: initial,
+            start: 0.0,
+            duration,
+            default_duration: duration,
+        }
     }
 
     pub fn target(&self) -> Weather {
@@ -31,10 +40,19 @@ impl WeatherState {
         if w == self.target {
             return;
         }
+        self.set_target_with_duration(w, now, self.default_duration);
+    }
+
+    /// Start fading to `w` with a custom duration (seconds).
+    pub fn set_target_with_duration(&mut self, w: Weather, now: f64, duration: f64) {
+        if w == self.target && !self.is_fading(now) {
+            return;
+        }
         self.from = self.grade_at(now);
         self.from_rain = self.rain_factor(now);
         self.target = w;
         self.start = now;
+        self.duration = duration;
     }
 
     fn factor(&self, now: f64) -> f32 {
@@ -109,5 +127,13 @@ mod tests {
         let mut s = WeatherState::new(Weather::Clear, set(), 100.0);
         s.set_target(Weather::Clear, 50.0);
         assert!(!s.is_fading(51.0));
+    }
+    #[test]
+    fn custom_duration_fades_fast() {
+        let mut s = WeatherState::new(Weather::Clear, set(), 180.0);
+        s.set_target_with_duration(Weather::Rain, 10.0, 0.8);
+        assert!(s.is_fading(10.4));
+        assert_eq!(s.grade_at(10.8), set().rain);
+        assert!((s.rain_factor(10.8) - 1.0).abs() < 1e-6);
     }
 }

@@ -96,7 +96,10 @@ fn run_ctl(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         }
     }
     if rest.is_empty() {
-        return Err("ctl requires a command (status, pause, resume, quit, set-scene PATH)".into());
+        return Err(
+            "ctl requires a command (status, pause, resume, quit, set-scene PATH, set-time auto|HH:MM, set-weather auto|clear|cloudy|rain)"
+                .into(),
+        );
     }
     let reply = send_command(&socket, &rest.join(" "))?;
     println!("{reply}");

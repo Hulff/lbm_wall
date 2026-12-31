@@ -1,5 +1,6 @@
 //! Control Unix socket: set-scene, pause, resume, status, quit.
 
+use lbm_core::Weather;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -11,9 +12,11 @@ use std::time::Duration;
 
 pub const MAX_CMD_LEN: usize = 4096;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     SetScene(PathBuf),
+    SetTime(Option<f64>),
+    SetWeather(Option<Weather>),
     Pause,
     Resume,
     Status,
@@ -45,6 +48,35 @@ pub fn parse_command(line: &str) -> Result<Cmd, String> {
             return Err("set-scene requires a path".into());
         }
         return Ok(Cmd::SetScene(PathBuf::from(p)));
+    }
+    if let Some(rest) = line.strip_prefix("set-time ") {
+        let arg = rest.trim();
+        if arg.eq_ignore_ascii_case("auto") || arg.eq_ignore_ascii_case("live") {
+            return Ok(Cmd::SetTime(None));
+        }
+        if let Some((h, m)) = arg.split_once(':') {
+            if let (Ok(hh), Ok(mm)) = (h.parse::<u32>(), m.parse::<u32>()) {
+                if hh < 24 && mm < 60 {
+                    return Ok(Cmd::SetTime(Some((hh * 3600 + mm * 60) as f64)));
+                }
+            }
+            return Err("set-time requires auto|live|HH:MM".into());
+        }
+        if let Ok(secs) = arg.parse::<f64>() {
+            if secs.is_finite() {
+                return Ok(Cmd::SetTime(Some(secs.rem_euclid(86400.0))));
+            }
+        }
+        return Err("set-time requires auto|live|HH:MM".into());
+    }
+    if let Some(rest) = line.strip_prefix("set-weather ") {
+        return match rest.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Cmd::SetWeather(None)),
+            "clear" => Ok(Cmd::SetWeather(Some(Weather::Clear))),
+            "cloudy" => Ok(Cmd::SetWeather(Some(Weather::Cloudy))),
+            "rain" => Ok(Cmd::SetWeather(Some(Weather::Rain))),
+            _ => Err("set-weather requires auto|clear|cloudy|rain".into()),
+        };
     }
     match line {
         "pause" => Ok(Cmd::Pause),
@@ -80,9 +112,6 @@ impl ControlServer {
             UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("nonblocking: {e}"))?;
 
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -92,16 +121,19 @@ impl ControlServer {
             while !stop_t.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        if stop_t.load(Ordering::Relaxed) {
+                            break;
+                        }
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                         let reply = handle_stream(&stream, &tx, &wake);
                         let _ = writeln!(stream, "{reply}");
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(50));
-                    }
                     Err(_) => {
-                        thread::sleep(Duration::from_millis(50));
+                        if stop_t.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(10));
                     }
                 }
             }
@@ -144,6 +176,7 @@ fn handle_stream(
 impl Drop for ControlServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = UnixStream::connect(&self.path);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -183,6 +216,15 @@ mod tests {
             parse_command("set-scene bundles/may\n"),
             Ok(Cmd::SetScene(PathBuf::from("bundles/may")))
         );
+        assert_eq!(parse_command("set-time auto"), Ok(Cmd::SetTime(None)));
+        assert_eq!(parse_command("set-time live"), Ok(Cmd::SetTime(None)));
+        assert_eq!(parse_command("set-time 15:30"), Ok(Cmd::SetTime(Some(15.0 * 3600.0 + 30.0 * 60.0))));
+        assert!(parse_command("set-time 25:00").is_err());
+        assert_eq!(parse_command("set-weather auto"), Ok(Cmd::SetWeather(None)));
+        assert_eq!(parse_command("set-weather clear"), Ok(Cmd::SetWeather(Some(Weather::Clear))));
+        assert_eq!(parse_command("set-weather cloudy"), Ok(Cmd::SetWeather(Some(Weather::Cloudy))));
+        assert_eq!(parse_command("set-weather rain"), Ok(Cmd::SetWeather(Some(Weather::Rain))));
+        assert!(parse_command("set-weather storm").is_err());
         assert!(parse_command("").is_err());
         assert!(parse_command("   ").is_err());
         assert!(parse_command("set-scene   ").is_err());

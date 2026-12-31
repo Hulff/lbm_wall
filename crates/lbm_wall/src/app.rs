@@ -91,6 +91,7 @@ pub struct App {
     pub blend_window: f64,
     pub time_override: Option<f64>,
     pub weather_override: Option<Weather>,
+    last_auto_weather: Weather,
     pub scale_mode: ScaleMode,
     pub offset_x: f32,
     pub offset_y: f32,
@@ -150,6 +151,7 @@ impl App {
             blend_window: DEFAULT_BLEND_WINDOW,
             time_override,
             weather_override,
+            last_auto_weather: initial_weather,
             scale_mode,
             offset_x: offset_x.clamp(0.0, 1.0),
             offset_y: offset_y.clamp(0.0, 1.0),
@@ -201,6 +203,9 @@ impl App {
                     *t = (*t + dt * self.time_warp).rem_euclid(DAY as f64);
                 }
             }
+        }
+        if let Some(w) = latest_weather {
+            self.last_auto_weather = w;
         }
         let target = self.weather_override.or(latest_weather);
         if let Some(w) = target {
@@ -254,7 +259,7 @@ impl App {
     }
 
     pub fn rain_strength(&self) -> f32 {
-        if self.rain_overlay {
+        if self.rain_overlay || self.weather_override == Some(Weather::Rain) {
             self.weather_state.rain_factor(self.anim_t)
         } else {
             0.0
@@ -397,10 +402,19 @@ impl App {
     }
 
     pub fn status_json(&self) -> String {
+        let weather_mode = match self.weather_override {
+            None => "auto",
+            Some(Weather::Clear) => "clear",
+            Some(Weather::Cloudy) => "cloudy",
+            Some(Weather::Rain) => "rain",
+        };
         serde_json::json!({
             "scene": self.scene_path.to_string_lossy(),
             "paused": self.paused,
             "weather": self.weather_name(),
+            "weather_mode": weather_mode,
+            "time_mode": if self.time_override.is_some() { "manual" } else { "live" },
+            "time_secs": self.secs_of_day().round() as u32,
             "frames": self.frames,
             "visible": self.visible,
             "uptime": self.started.elapsed().as_secs(),
@@ -415,6 +429,18 @@ impl App {
                 Ok(()) => ("ok".into(), false, true, true),
                 Err(e) => (format!("error: {e}"), false, false, false),
             },
+            Cmd::SetTime(t) => {
+                self.time_override = t;
+                self.time_warp = if t.is_some() { 0.0 } else { 1.0 };
+                self.last_tick = Instant::now();
+                ("ok".into(), false, false, true)
+            }
+            Cmd::SetWeather(w) => {
+                self.weather_override = w;
+                let target = w.unwrap_or(self.last_auto_weather);
+                self.weather_state.set_target_with_duration(target, self.anim_t, 0.8);
+                ("ok".into(), false, false, true)
+            }
             Cmd::Pause => {
                 self.paused = true;
                 ("ok".into(), false, false, false)
